@@ -15,6 +15,11 @@ export interface Copy {
   audioChannels: number;
   duration: number;
   parts: Part[];
+  available?: boolean;
+  videoKnown?: boolean;
+  hdr?: boolean;
+  audioLanguages?: string[];
+  subtitleLanguages?: string[];
 }
 export interface Item {
   title: string;
@@ -22,6 +27,7 @@ export interface Item {
   year: number;
   library: string;
   ignored: boolean;
+  changed?: boolean;
   url: string;
   contentType: string;
   seriesTitle?: string;
@@ -93,18 +99,9 @@ export const label = (item: Item) =>
 export const identity = (item: Item, copy: Copy) => item.key + ":" + copy.id;
 export const eligible = (item: Item, copy: Copy) =>
   !item.ignored &&
+  !item.changed &&
+  copy.available !== false &&
   item.versionCount > 1 &&
   copy.parts.length > 0 &&
   copy.parts.every((p) => p.file) &&
   copy.id > 0;
-export function suggested(items: Item[]) {
-  const selection = new Set<string>();
-  for (const item of items) {
-    const ranked = [...item.media].sort(
-      (a, b) => (b.width || 0) - (a.width || 0) || size(b) - size(a),
-    );
-    for (const copy of ranked.slice(1))
-      if (eligible(item, copy)) selection.add(identity(item, copy));
-  }
-  return selection;
-}

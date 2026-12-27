@@ -13,7 +13,7 @@ make test
 make demo
 ```
 
-Open [the demo](http://127.0.0.1:15055) with username `cleanarr` and password `demo`. The demo uses synthetic Plex responses, 250 movies and one episode. Select **Movies**, then **Select all suggested**, then **Review (250)**. The demo deliberately rejects the 103rd movie. Expect 249 confirmed and one failed after the queue finishes. Refresh during the run to reconnect. Stop with Ctrl-C to discard the test data.
+Open [the demo](http://127.0.0.1:15055) with username `cleanarr` and password `demo`. The demo uses synthetic Plex responses, 250 movies and one episode. In **Settings**, clear **Skip flagged titles** for this synthetic test and save. Select **Movies**, then **Select all suggested**, then **Review (250)**. The demo deliberately rejects the 103rd movie. Expect 249 confirmed and one failed after the queue finishes. Refresh during the run to reconnect. Stop with Ctrl-C to discard the test data.
 
 `make scale` runs a 50,000-title fixture with networking disabled. `make scan` runs the local Trivy CLI against the built image. The fixture measures local parsing and indexing. Real Plex response times will vary.
 
@@ -31,6 +31,7 @@ Open [Cleanarr](http://127.0.0.1:5055) with username `cleanarr` and your own pas
 
 | Setting | Meaning |
 | --- | --- |
+| PLEX_WEB_URL | Optional browser-facing base URL, e.g. `https://plex.example.org`. Leave off `/web/index.html`. Defaults to the API base. Only browser links use this override. |
 | PLEX_BASE_URL | Direct Plex URL reachable **from the container**. Use a valid certificate for HTTPS. Redirects and the old TLS bypass are disabled. |
 | PLEX_TOKEN | [Plex access token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/). Keep it out of Git and logs. |
 | LIBRARY_NAMES | Exact Plex library names separated by semicolons. Use only the libraries you want scanned. Defaults to Movies. |
@@ -44,8 +45,11 @@ Use `docker compose logs --tail=100 cleanarr` to check startup. Stop with `docke
 ## Reviewing a library
 
 - **Duplicates** uses Plex's duplicate flag and requires multiple versions. **Samples** shows versions with a known duration under five minutes, including legitimate shorts. A single copy is protected.
-- Search title or path, filter by library and inspect the file paths, sizes, runtimes and codecs. The UI displays 25 titles per page. Changing filters clears the selection.
-- **Select all suggested** spans every matching page. It leaves the widest version, breaking ties by file size. This is a heuristic. Review editions, audio, subtitles and quality before confirming. Nothing starts selected.
+- Search title or path, filter by library and inspect the file paths, sizes, runtimes and codecs. Settings saves 10, 25, 50 or 100 rows per page for both views in this browser. Plex fetch size stays independent. Changing filters clears the selection.
+- **Select all suggested** spans every matching page. It prefers the widest version, then the most bytes across all parts, then Plex order. Settings also offers pixel count, bitrate, file size, HDR or HEVC priorities, fewer folders on ties, and an HD fallback (1800 to 2099 pixels wide) alongside a keeper at least 3800 pixels wide. Changing rules clears the selection. Nothing starts selected.
+- Bulk selection skips flagged titles by default. Review ties, differences over one minute, higher bitrate or height, HD fallbacks, HDR, audio channels and language codes missing from the preferred copy, and incomplete metadata. Plex metadata cannot establish identical files, track contents or editions. Use **Flagged only** and compare paths in **Review**. Manual selections can override preferences.
+- Duplicate scans request tracks and availability from Plex in batches of up to 50 titles. Changed groups, unavailable files or shared paths within a group prevent bulk selection for that title even with flag filtering off. A file check reflects the instant of the scan. The server rechecks availability at deletion. Settings cannot enable deletion.
+- Test the selection rules with `node --test tests/rules.mjs` on Node 24 or newer.
 - The queue takes a snapshot of your selection and rechecks the Plex item, library, media ID and file list before each deletion. It refuses ignored items, shared paths and deletion without another copy whose parts Plex reports as present and accessible. It sends requests to Plex only. It never deletes a local path directly.
 - To test actual deletion, use a disposable library and verified backups first. Plex must allow media deletion. Set `ALLOW_DELETE=1` and recreate with `docker compose up -d`. Plex deletion can permanently remove files. Set it back to 0 and recreate to return to review mode.
 - Close the browser or reload to reconnect to a running job. Use **Stop** to stop after the current operation. A failed request can have an uncertain outcome. Rescan before retrying. No failed deletion is replayed automatically.

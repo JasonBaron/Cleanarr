@@ -53,6 +53,53 @@ def media_info(media):
     }
 
 
+def web_url(baseurl):
+    value = (os.getenv("PLEX_WEB_URL", "").strip() or baseurl).rstrip("/")
+    try:
+        url = urlsplit(value)
+        if (
+            url.scheme in ("http", "https")
+            and url.hostname
+            and url.username is None
+            and not url.query
+            and not url.fragment
+            and not re.search(r"[\s\\?#]", value)
+            and url.port != 0
+        ):
+            return value
+    except ValueError:
+        pass
+    raise ServiceUnavailable("Use an HTTP or HTTPS base URL for PLEX_WEB_URL.")
+
+
+def stream_details(media):
+    parts = media.findall("Part")
+    video = media.findall("./Part/Stream[@streamType='1']")
+
+    def languages(kind):
+        return sorted(
+            {
+                s.get("languageCode")
+                for s in media.findall(f"./Part/Stream[@streamType='{kind}']")
+                if s.get("languageCode") not in (None, "", "und")
+            }
+        )
+
+    return {
+        "available": bool(parts)
+        and all(p.get("exists") == "1" and p.get("accessible") == "1" for p in parts),
+        "videoKnown": bool(video),
+        "hdr": any(
+            s.get("colorTrc") in ("smpte2084", "arib-std-b67")
+            or s.get("DOVIPresent") == "1"
+            or "HDR" in s.get("displayTitle", "")
+            for s in video
+        ),
+        "audioLanguages": languages(2),
+        "subtitleLanguages": languages(3),
+    }
+
+
 class PlexWrapper:
     def __init__(self):
         self.baseurl = os.getenv("PLEX_BASE_URL", "").rstrip("/")
@@ -70,6 +117,7 @@ class PlexWrapper:
             raise ServiceUnavailable(
                 "Configure PLEX_BASE_URL, PLEX_TOKEN and LIBRARY_NAMES."
             )
+        self.weburl = web_url(self.baseurl)
         self.timeout = max(1, int(os.getenv("PLEX_TIMEOUT", "60")))
         self.page_size = min(500, max(1, int(os.getenv("PAGE_SIZE", "50"))))
         self.session = PlexSession()
@@ -89,7 +137,7 @@ class PlexWrapper:
     def get_server_info(self):
         return {
             "name": self.plex.friendlyName,
-            "url": self.baseurl + "/web/index.html",
+            "url": self.weburl + "/web/index.html",
             "libraries": libraries(),
             "allowDelete": can_delete(),
         }
@@ -137,7 +185,7 @@ class PlexWrapper:
                     "year": vars(item).get("year"),
                     "ignored": item.key in ignored,
                     "url": (
-                        f"{self.baseurl}/web/index.html#!/server/{self.plex.machineIdentifier}"
+                        f"{self.weburl}/web/index.html#!/server/{self.plex.machineIdentifier}"
                         f"/details?key={quote_plus(item.key)}"
                     ),
                     "versionCount": len(item.media),
@@ -149,7 +197,37 @@ class PlexWrapper:
                         seasonEpisode=item.seasonEpisode,
                     )
                 items.append(row)
+        if not samples:
+            self.add_details(items)
         return items, more
+
+    def add_details(self, items):
+        # Section listings omit tracks and file checks. Fetch in bounded batches.
+        for start in range(0, len(items), 50):
+            batch = items[start : start + 50]
+            ids = ",".join(validate_key(row["key"]).split("/")[-1] for row in batch)
+            xml = self.plex.query("/library/metadata/" + ids, params={"checkFiles": 1})
+            videos = {v.get("key"): v for v in xml.findall("Video")}
+            for row in batch:
+                video = videos.get(row["key"])
+                versions = (
+                    {}
+                    if video is None
+                    else {m.get("id"): m for m in video.findall("Media")}
+                )
+                row["changed"] = set(versions) != {str(m["id"]) for m in row["media"]}
+                for copy in row["media"]:
+                    media = versions.get(str(copy["id"]))
+                    if media is None or [
+                        (p.get("id"), p.get("file"), p.get("size"))
+                        for p in media.findall("Part")
+                    ] != [
+                        (str(p["id"]), p["file"], str(p["size"])) for p in copy["parts"]
+                    ]:
+                        row["changed"] = True
+                        copy["available"] = False
+                        continue
+                    copy.update(stream_details(media))
 
     def delete_media(self, library, key, media_id, parts):
         if not can_delete():
@@ -178,6 +256,8 @@ class PlexWrapper:
                 raise Conflict(
                     "Media changed since the scan. Refresh and review the files."
                 )
+            if not all(p.exists and p.accessible for p in targets[0].parts):
+                raise Conflict("Plex cannot access this copy. Rescan before removal.")
             files = {p.file for p in targets[0].parts}
             if not all(files) or any(
                 p.file in files for m in item.media if m.id != media_id for p in m.parts

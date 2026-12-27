@@ -1,0 +1,157 @@
+import { eligible, identity, size } from "./api.ts";
+import type { Item, Copy } from "./api.ts";
+
+export const rules = {
+  width: "Widest, then largest file",
+  pixels: "Most pixels, then highest bitrate",
+  bitrate: "Highest bitrate, then widest",
+  largest: "Largest file, then widest",
+  hdr: "Widest, then HDR, then largest file",
+  hevc: "Widest, then HEVC, then largest file",
+};
+export type Settings = {
+  pageSize: number;
+  rule: keyof typeof rules;
+  shallow: boolean;
+  keepHD: boolean;
+  skip: boolean;
+};
+export const defaults: Settings = {
+  pageSize: 25,
+  rule: "width",
+  shallow: false,
+  keepHD: false,
+  skip: true,
+};
+export const sizes = [10, 25, 50, 100];
+export const storageKey = "cleanarr.review.v1";
+export function loadSettings(): Settings {
+  try {
+    const s = JSON.parse(localStorage.getItem(storageKey) || "null");
+    if (
+      s &&
+      sizes.includes(s.pageSize) &&
+      Object.hasOwn(rules, s.rule) &&
+      typeof s.rule === "string" &&
+      ["shallow", "keepHD", "skip"].every((key) => typeof s[key] === "boolean")
+    )
+      return s;
+  } catch {
+    /* Private browsing can disable storage. */
+  }
+  return defaults;
+}
+function score(c: Copy, rule: Settings["rule"]) {
+  const w = c.width || 0,
+    b = c.bitrate || 0,
+    s = size(c);
+  switch (rule) {
+    case "pixels":
+      return [w * (c.height || 0), b, s];
+    case "bitrate":
+      return [b, w, s];
+    case "largest":
+      return [s, w];
+    case "hdr":
+      return [w, Number(!!c.hdr), s];
+    case "hevc":
+      return [w, Number(c.videoCodec === "hevc"), s];
+    default:
+      return [w, s];
+  }
+}
+function compare(a: Copy, b: Copy, rule: Settings["rule"]) {
+  const right = score(b, rule);
+  return (
+    score(a, rule)
+      .map((x, i) => right[i] - x)
+      .find((x) => x !== 0) ?? 0
+  );
+}
+const depth = (c: Copy) => c.parts[0]?.file?.split("/").length ?? Infinity;
+const hd = (c: Copy) => c.width >= 1800 && c.width < 2100;
+export function plan(item: Item, s: Settings) {
+  const warnings = new Set<string>();
+  const sorted = [...item.media].sort(
+    (a, b) => compare(a, b, s.rule) || (s.shallow ? depth(a) - depth(b) : 0),
+  );
+  const first = sorted[0];
+  const hdCopy = s.keepHD && first?.width >= 3800 ? sorted.find(hd) : undefined;
+  const keep = sorted.filter((c) => c === first || c === hdCopy);
+  const candidates = sorted.filter((c) => !keep.includes(c));
+  const files = sorted.flatMap((c) => c.parts.map((p) => p.file));
+  const shared = files.length !== new Set(files).size;
+  const unavailable = sorted.some(
+    (c) =>
+      !c.available || !c.id || !c.parts.length || c.parts.some((p) => !p.file),
+  );
+  if (item.changed) warnings.add("Scan changed, rescan");
+  if (shared) warnings.add("Shared path");
+  if (unavailable) warnings.add("File unavailable or unverified");
+  if (
+    sorted.some(
+      (c) =>
+        !c.videoKnown ||
+        !c.width ||
+        !c.height ||
+        !c.bitrate ||
+        !c.duration ||
+        !c.audioChannels ||
+        !size(c),
+    )
+  )
+    warnings.add("Incomplete metadata");
+  for (const c of candidates) {
+    const k = hdCopy && hd(c) ? hdCopy : first;
+    if (compare(k, c, s.rule) === 0) warnings.add("Ranking tie");
+    if (Math.abs(c.duration - k.duration) > 60000)
+      warnings.add("Runtime differs by over 1 min");
+    if (c.audioChannels > k.audioChannels) warnings.add("More audio channels");
+    if (c.bitrate > k.bitrate) warnings.add("Higher bitrate");
+    if (c.height > k.height) warnings.add("Taller frame");
+    if (c.hdr && !k.hdr) warnings.add("HDR loss");
+    if (hd(c) && k.width >= 3800) warnings.add("HD fallback");
+    if (c.audioLanguages?.some((x) => !k.audioLanguages?.includes(x)))
+      warnings.add("Extra audio language");
+    if (c.subtitleLanguages?.some((x) => !k.subtitleLanguages?.includes(x)))
+      warnings.add("Extra subtitle language");
+  }
+  const blocked =
+    shared ||
+    unavailable ||
+    item.changed ||
+    item.ignored ||
+    (s.skip && warnings.size > 0);
+  return {
+    keep,
+    warnings: [...warnings],
+    suggestions: blocked
+      ? []
+      : candidates
+          .filter((c) => eligible(item, c))
+          .map((c) => identity(item, c)),
+  };
+}
+export function description(c: Copy) {
+  return [
+    c.width && c.height ? c.width + " × " + c.height : c.videoResolution,
+    c.videoCodec,
+    c.hdr ? "HDR" : null,
+    c.videoFrameRate,
+    c.bitrate && (c.bitrate / 1000).toFixed(1) + " Mbps",
+    c.audioCodec,
+    c.audioChannels && c.audioChannels + " ch",
+    c.duration &&
+      Math.floor(c.duration / 60000) +
+        "m " +
+        Math.floor((c.duration / 1000) % 60) +
+        "s",
+    c.audioLanguages?.length ? "Audio " + c.audioLanguages.join(", ") : null,
+    c.subtitleLanguages?.length
+      ? "Subs " + c.subtitleLanguages.join(", ")
+      : null,
+    c.available === false ? "Unavailable" : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}

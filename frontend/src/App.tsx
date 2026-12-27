@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { api, bytes, eligible, identity, label, size, suggested } from "./api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, bytes, eligible, identity, label, size } from "./api";
 import type { Info, Item, Job, Mode, Result } from "./api";
 
-const pageSize = 25;
+import Preferences from "./Settings";
+import { description, loadSettings, plan, rules } from "./rules";
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "Request failed";
 const modes: Array<[Mode, string]> = [
@@ -11,6 +12,9 @@ const modes: Array<[Mode, string]> = [
 ];
 
 export default function App() {
+  const [settings, setSettings] = useState(loadSettings);
+  const { pageSize } = settings;
+  const [flagged, setFlagged] = useState(false);
   const [info, setInfo] = useState<Info>();
   const [total, setTotal] = useState(0);
   const [mode, setMode] = useState<Mode>("dupes");
@@ -31,8 +35,15 @@ export default function App() {
   const scanning = locked && job?.kind !== "delete";
   const deleting = job?.kind === "delete";
   const failures = results.filter((r) => r.error);
+  const plans = useMemo(
+    () => new Map(items.map((i) => [i.key, plan(i, settings)])),
+    [items, settings],
+  );
   const visible = items.filter(
     (item) =>
+      (mode !== "dupes" ||
+        !flagged ||
+        !!plans.get(item.key)?.warnings.length) &&
       (showIgnored || !item.ignored) &&
       (!library || item.library === library) &&
       (!query ||
@@ -41,6 +52,7 @@ export default function App() {
           .toLowerCase()
           .includes(query.toLowerCase())),
   );
+  const suggested = visible.flatMap((i) => plans.get(i.key)?.suggestions ?? []);
   const chosen = visible.flatMap((item) =>
     item.media
       .filter((m) => selected.has(identity(item, m)))
@@ -101,6 +113,7 @@ export default function App() {
     setItems([]);
     setResults([]);
     setJob(undefined);
+    setFlagged(false);
     setQuery("");
     setLibrary("");
     await follow(await api<Job>("jobs", { kind }));
@@ -200,6 +213,20 @@ export default function App() {
             </button>
           ))}
           <div className="grow" />
+          <Preferences
+            value={settings}
+            save={(next) => {
+              if (
+                settings.rule !== next.rule ||
+                settings.shallow !== next.shallow ||
+                settings.keepHD !== next.keepHD ||
+                settings.skip !== next.skip
+              )
+                reset();
+              else setPage(Math.floor((current * pageSize) / next.pageSize));
+              setSettings(next);
+            }}
+          />
           {job?.running ? (
             <button
               disabled={job.stopped}
@@ -307,6 +334,19 @@ export default function App() {
                 />{" "}
                 Show ignored
               </label>
+              {mode === "dupes" && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={flagged}
+                    onChange={(e) => {
+                      setFlagged(e.target.checked);
+                      reset();
+                    }}
+                  />
+                  Flagged only
+                </label>
+              )}
             </div>
             <div className="row actions">
               <div className="grow" role="status">
@@ -316,14 +356,24 @@ export default function App() {
                   {scanning
                     ? "Scanning Plex · " + (job?.page || 0) + " pages complete"
                     : mode === "dupes"
-                      ? "Suggestions keep the widest copy, then the largest by size."
+                      ? [
+                          rules[settings.rule],
+                          settings.shallow
+                            ? "Fewer folders on ties"
+                            : "Plex order on ties",
+                          settings.keepHD ? "Keep HD fallback" : null,
+                          settings.skip ? "Skip flagged" : null,
+                          suggested.length + " suggested across all pages",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")
                       : "Under 5 minutes. Short videos may be intentional."}
                 </small>
               </div>
               {mode === "dupes" && (
                 <button
-                  disabled={!ready || !visible.length}
-                  onClick={() => setSelected(suggested(visible))}
+                  disabled={!ready || !suggested.length}
+                  onClick={() => setSelected(new Set(suggested))}
                 >
                   Select all suggested
                 </button>
@@ -402,6 +452,13 @@ export default function App() {
                       {item.ignored ? "Unignore" : "Ignore"}
                     </button>
                   </div>
+                  {mode === "dupes" &&
+                    !!plans.get(item.key)?.warnings.length && (
+                      <div className="flags">
+                        <strong>Check before removal</strong> ·{" "}
+                        {plans.get(item.key)?.warnings.join(" · ")}
+                      </div>
+                    )}
                   {item.media.map((copy) => {
                     const id = identity(item, copy);
                     const checked = selected.has(id);
@@ -434,33 +491,23 @@ export default function App() {
                         />
                         <div className="file">
                           <strong>{bytes(size(copy))}</strong>{" "}
-                          <span>
-                            {[
-                              copy.width && copy.height
-                                ? copy.width + " × " + copy.height
-                                : copy.videoResolution,
-                              copy.videoCodec,
-                              copy.videoFrameRate,
-                              copy.bitrate &&
-                                (copy.bitrate / 1000).toFixed(1) + " Mbps",
-                              copy.audioCodec,
-                              copy.audioChannels && copy.audioChannels + " ch",
-                              copy.duration &&
-                                Math.floor(copy.duration / 60000) +
-                                  "m " +
-                                  Math.floor((copy.duration / 1000) % 60) +
-                                  "s",
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
-                          </span>
+                          <span>{description(copy)}</span>
                           {copy.parts.map((p) => (
                             <code key={p.id}>
                               {p.file || "Path unavailable"}
                             </code>
                           ))}
                         </div>
-                        {checked ? <b>Selected</b> : last ? <b>Keep</b> : null}
+                        {checked ? (
+                          <b>Selected</b>
+                        ) : last ? (
+                          <b>Keep</b>
+                        ) : mode === "dupes" &&
+                          plans.get(item.key)?.keep.includes(copy) &&
+                          copy.available &&
+                          !item.changed ? (
+                          <b>Preferred</b>
+                        ) : null}
                       </label>
                     );
                   })}
@@ -492,13 +539,13 @@ export default function App() {
           </>
         )}
       </main>
-      <dialog ref={dialog}>
+      <dialog ref={dialog} aria-label="Review selection">
         <h2>
           Review {chosen.length} copies · {bytes(amount)}
         </h2>
         <p>
           {info?.allowDelete
-            ? "Plex will permanently remove every file listed below. Closing the tab will not stop the queue."
+            ? "Plex will permanently delete files marked for removal. Closing the tab will not stop the queue."
             : "Review only. Media deletion is disabled on this server."}
         </p>
         {chosen.length > pageSize && (
@@ -523,12 +570,37 @@ export default function App() {
             .slice(reviewPage * pageSize, (reviewPage + 1) * pageSize)
             .map(({ item, copy }) => (
               <div key={identity(item, copy)}>
-                <strong>
-                  {label(item)} · {bytes(size(copy))}
-                </strong>
-                {copy.parts.map((p) => (
-                  <code key={p.id}>{p.file}</code>
-                ))}
+                <strong>{label(item)}</strong>
+                {mode === "dupes" && (
+                  <>
+                    {!!plans.get(item.key)?.warnings.length && (
+                      <small className="flags">
+                        {plans.get(item.key)?.warnings.join(" · ")}
+                      </small>
+                    )}
+                    {item.media
+                      .filter((m) => !selected.has(identity(item, m)))
+                      .map((m) => (
+                        <section key={m.id}>
+                          <small>
+                            <b>Keep</b> · {bytes(size(m))} · {description(m)}
+                          </small>
+                          {m.parts.map((p) => (
+                            <code key={p.id}>{p.file}</code>
+                          ))}
+                        </section>
+                      ))}
+                  </>
+                )}
+                <section className="chosen">
+                  <small>
+                    <b>Selected for removal</b> · {bytes(size(copy))} ·{" "}
+                    {description(copy)}
+                  </small>
+                  {copy.parts.map((p) => (
+                    <code key={p.id}>{p.file}</code>
+                  ))}
+                </section>
               </div>
             ))}
         </div>

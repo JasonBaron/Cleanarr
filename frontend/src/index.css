@@ -317,3 +317,47 @@ progress {
     font-size: 24px;
   }
 }
+dialog.prefs {
+  width: min(500px, 94vw);
+}
+.prefs label {
+  margin: 16px 0;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.prefs select {
+  width: 100%;
+  min-width: 0;
+}
+.prefs .row {
+  margin-top: 24px;
+  gap: 6px;
+}
+.prefs .grow {
+  min-width: 0;
+}
+.flags {
+  padding: 8px 16px;
+  color: #784309;
+  background: #fff4e3;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.review section {
+  padding: 6px 12px;
+  margin-top: 6px;
+  border-radius: 6px;
+  background: #edf8f5;
+}
+.review section.chosen {
+  background: #fff5e8;
+}
+.review b {
+  color: #08675c;
+}
+.review .chosen b {
+  color: #894500;
+}
+.review {
+  overflow-wrap: anywhere;
+}

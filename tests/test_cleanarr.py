@@ -12,7 +12,7 @@ from fake_plex import FakePlex
 from jobs import Queue
 from main import app
 from plexwrapper import PlexWrapper
-from werkzeug.exceptions import Conflict
+from werkzeug.exceptions import Conflict, ServiceUnavailable
 
 AUTH = ("cleanarr", "fixture-password")
 HEADERS = {"X-Cleanarr": "1"}
@@ -40,6 +40,7 @@ class TestCleanarr(unittest.TestCase):
                 os.environ,
                 {
                     "PLEX_BASE_URL": "http://fixture.invalid",
+                    "PLEX_WEB_URL": "",
                     "PLEX_TOKEN": "fixture-token",
                     "LIBRARY_NAMES": "Movies;TV Shows",
                     "CONFIG_DIR": tmp.name,
@@ -62,6 +63,38 @@ class TestCleanarr(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.005)
         return self.client.get("/jobs", auth=AUTH).json["job"]
+
+    def test_browser_url_and_track_checks(self):
+        self.assertEqual(
+            PlexWrapper().get_server_info()["url"],
+            "http://fixture.invalid/web/index.html",
+        )
+        os.environ["PLEX_WEB_URL"] = "https://proxy.example.org/plex/"
+        plex = PlexWrapper()
+        self.assertEqual(
+            plex.get_server_info()["url"],
+            "https://proxy.example.org/plex/web/index.html",
+        )
+        row = plex.list_page(1)[0][0]
+        self.assertTrue(
+            row["url"].startswith(
+                "https://proxy.example.org/plex/web/index.html#!/server/fixture/details?key="
+            )
+        )
+        self.assertFalse(row["changed"])
+        self.assertEqual(row["media"][0]["audioLanguages"], ["eng"])
+        self.assertTrue(row["media"][0]["available"])
+        self.fake.accessible = False
+        self.assertFalse(plex.list_page(1)[0][0]["media"][0]["available"])
+        for value in (
+            "javascript:alert(1)",
+            "https://a:b@test",
+            "https://host?token=x",
+            "https://test:bad",
+        ):
+            os.environ["PLEX_WEB_URL"] = value
+            with self.assertRaises(ServiceUnavailable):
+                PlexWrapper()
 
     def test_large_batch_and_reconnect(self):
         self.assertEqual(self.post({"kind": "dupes"}).status_code, 202)

@@ -45,7 +45,8 @@ class FakePlex:
             s += (
                 f'<Media id="{mid}" width="{width}" height="{height}" videoCodec="hevc" audioCodec="aac" '
                 f'audioChannels="6" bitrate="12450" duration="{duration}" videoFrameRate="24p">'
-                f'<Part id="{mid}" file="{path}" size="{size}" exists="{status}" accessible="{status}"/></Media>'
+                f'<Part id="{mid}" file="{path}" size="{size}" exists="{status}" accessible="{status}">'
+                '<Stream streamType="1" colorTrc="bt709"/><Stream streamType="2" languageCode="eng"/></Part></Media>'
             )
         return s + "</Video>"
 
@@ -96,6 +97,14 @@ class FakePlex:
         if path.endswith("/thumb"):
             resp.status_code = 404
             return ""
+        if "," in path and path.startswith("/library/metadata/"):
+            assert params["checkFiles"] == ["1"]
+            ids = path.split("/")[-1].split(",")
+            return (
+                "<MediaContainer>"
+                + "".join(self.video(int(i), i == "900001") for i in ids)
+                + "</MediaContainer>"
+            )
         match = re.fullmatch(r"/library/metadata/(\d+)(?:/media/(\d+))?", path)
         assert match, path
         n = int(match[1])
