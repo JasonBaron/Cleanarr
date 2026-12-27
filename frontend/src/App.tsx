@@ -3,7 +3,7 @@ import { api, bytes, eligible, identity, label, size } from "./api";
 import type { Info, Item, Job, Mode, Result } from "./api";
 
 import Preferences from "./Settings";
-import { description, loadSettings, plan, rules } from "./rules";
+import { description, loadSettings, plan, policies, rules } from "./rules";
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "Request failed";
 const modes: Array<[Mode, string]> = [
@@ -39,11 +39,8 @@ export default function App() {
     () => new Map(items.map((i) => [i.key, plan(i, settings)])),
     [items, settings],
   );
-  const visible = items.filter(
+  const filtered = items.filter(
     (item) =>
-      (mode !== "dupes" ||
-        !flagged ||
-        !!plans.get(item.key)?.warnings.length) &&
       (showIgnored || !item.ignored) &&
       (!library || item.library === library) &&
       (!query ||
@@ -52,6 +49,10 @@ export default function App() {
           .toLowerCase()
           .includes(query.toLowerCase())),
   );
+  const visible =
+    mode === "dupes" && flagged
+      ? filtered.filter((item) => plans.get(item.key)?.warnings.length)
+      : filtered;
   const suggested = visible.flatMap((i) => plans.get(i.key)?.suggestions ?? []);
   const chosen = visible.flatMap((item) =>
     item.media
@@ -214,13 +215,15 @@ export default function App() {
           ))}
           <div className="grow" />
           <Preferences
+            items={mode === "dupes" && ready ? filtered : undefined}
+            flagged={flagged}
             value={settings}
             save={(next) => {
               if (
                 settings.rule !== next.rule ||
                 settings.shallow !== next.shallow ||
                 settings.keepHD !== next.keepHD ||
-                settings.skip !== next.skip
+                settings.policy !== next.policy
               )
                 reset();
               else setPage(Math.floor((current * pageSize) / next.pageSize));
@@ -351,7 +354,7 @@ export default function App() {
             <div className="row actions">
               <div className="grow" role="status">
                 <strong>{visible.length} titles</strong> · {chosen.length}{" "}
-                selected · {bytes(amount)}
+                selected · {bytes(amount)} estimated
                 <small>
                   {scanning
                     ? "Scanning Plex · " + (job?.page || 0) + " pages complete"
@@ -362,7 +365,7 @@ export default function App() {
                             ? "Fewer folders on ties"
                             : "Plex order on ties",
                           settings.keepHD ? "Keep HD fallback" : null,
-                          settings.skip ? "Skip flagged" : null,
+                          policies[settings.policy],
                           suggested.length + " suggested across all pages",
                         ]
                           .filter(Boolean)
@@ -453,15 +456,18 @@ export default function App() {
                     </button>
                   </div>
                   {mode === "dupes" &&
-                    !!plans.get(item.key)?.warnings.length && (
+                    !!plans.get(item.key)?.groupWarnings.length && (
                       <div className="flags">
                         <strong>Check before removal</strong> ·{" "}
-                        {plans.get(item.key)?.warnings.join(" · ")}
+                        {plans.get(item.key)?.groupWarnings.join(" · ")}
                       </div>
                     )}
                   {item.media.map((copy) => {
                     const id = identity(item, copy);
                     const checked = selected.has(id);
+                    const decision = plans.get(item.key);
+                    const flags = decision?.reasons.get(copy.id);
+                    const proposed = decision?.suggestions.includes(id);
                     const last =
                       item.media.filter((m) => selected.has(identity(item, m)))
                         .length >=
@@ -492,6 +498,12 @@ export default function App() {
                         <div className="file">
                           <strong>{bytes(size(copy))}</strong>{" "}
                           <span>{description(copy)}</span>
+                          {mode === "dupes" && !!flags?.length && (
+                            <small className="copyNote">
+                              {proposed ? "Suggested" : "Check before removal"}{" "}
+                              · {flags.join(" · ")}
+                            </small>
+                          )}
                           {copy.parts.map((p) => (
                             <code key={p.id}>
                               {p.file || "Path unavailable"}
@@ -502,8 +514,10 @@ export default function App() {
                           <b>Selected</b>
                         ) : last ? (
                           <b>Keep</b>
+                        ) : mode === "dupes" && proposed ? (
+                          <b>Suggested</b>
                         ) : mode === "dupes" &&
-                          plans.get(item.key)?.keep.includes(copy) &&
+                          decision?.keep.includes(copy) &&
                           copy.available &&
                           !item.changed ? (
                           <b>Preferred</b>
@@ -541,13 +555,17 @@ export default function App() {
       </main>
       <dialog ref={dialog} aria-label="Review selection">
         <h2>
-          Review {chosen.length} copies · {bytes(amount)}
+          Review {chosen.length} copies · {bytes(amount)} estimated
         </h2>
         <p>
           {info?.allowDelete
             ? "Plex will permanently delete files marked for removal. Closing the tab will not stop the queue."
             : "Review only. Media deletion is disabled on this server."}
         </p>
+        <small>
+          Sum of selected file sizes across all pages. Actual disk space freed
+          may be lower.
+        </small>
         {chosen.length > pageSize && (
           <div className="row pager">
             <button
@@ -573,9 +591,9 @@ export default function App() {
                 <strong>{label(item)}</strong>
                 {mode === "dupes" && (
                   <>
-                    {!!plans.get(item.key)?.warnings.length && (
+                    {!!plans.get(item.key)?.groupWarnings.length && (
                       <small className="flags">
-                        {plans.get(item.key)?.warnings.join(" · ")}
+                        {plans.get(item.key)?.groupWarnings.join(" · ")}
                       </small>
                     )}
                     {item.media
@@ -597,6 +615,16 @@ export default function App() {
                     <b>Selected for removal</b> · {bytes(size(copy))} ·{" "}
                     {description(copy)}
                   </small>
+                  {mode === "dupes" && (
+                    <small className="copyNote">
+                      {plans.get(item.key)?.keep.includes(copy)
+                        ? "Manual selection of a preferred copy. Check the remaining versions."
+                        : plans
+                            .get(item.key)
+                            ?.reasons.get(copy.id)
+                            ?.join(" · ")}
+                    </small>
+                  )}
                   {copy.parts.map((p) => (
                     <code key={p.id}>{p.file}</code>
                   ))}

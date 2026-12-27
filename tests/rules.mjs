@@ -14,7 +14,7 @@ const copy = (id, changes = {}) => ({
   ...changes,
 });
 const item = (...media) => ({ key: "a", versionCount: media.length, media });
-const all = { ...defaults, skip: false };
+const all = { ...defaults, policy: "all" };
 test("ties are flagged, stable and optionally prefer shallower paths", () => {
   const row = item(copy(1), copy(2, { parts: [{ file: "/2", size: 1000 }] }));
   assert.deepEqual(plan(row, defaults).suggestions, []);
@@ -73,4 +73,76 @@ test("use Plex resolution labels for cropped and narrow releases", () => {
   );
   assert.deepEqual(plan(row, defaults).warnings, ["HD fallback"]);
   assert.deepEqual(plan(row, { ...all, keepHD: true }).suggestions, []);
+});
+
+const individual = { ...defaults, policy: "individual" };
+const balanced = { ...defaults, policy: "balanced" };
+const metadata = {
+  videoCodec: "hevc",
+  videoFrameRate: "24p",
+  videoResolution: "1080",
+  audioCodec: "aac",
+  container: "mkv",
+  hdr: false,
+  audioLanguages: ["eng"],
+  subtitleLanguages: [],
+};
+test("one copy with a language warning does not hide other candidates", () => {
+  const row = item(
+    copy(1, { width: 2048 }),
+    copy(2),
+    copy(3, { audioLanguages: ["fra"] }),
+  );
+  assert.deepEqual(plan(row, defaults).suggestions, []);
+  for (const s of [individual, balanced]) {
+    const decision = plan(row, s);
+    assert.deepEqual(decision.suggestions, ["a:2"]);
+    assert.deepEqual(decision.reasons.get(3), ["Extra audio language"]);
+  }
+});
+test("balanced only admits fully matched single-file ties", () => {
+  const row = item(copy(1, metadata), copy(2, metadata));
+  assert.deepEqual(plan(row, individual).suggestions, []);
+  const result = plan(row, balanced);
+  assert.deepEqual(result.suggestions, ["a:2"]);
+  assert.match(result.reasons.get(2)[0], /unverified/);
+  for (const diff of [
+    { duration: 120001 },
+    { audioLanguages: ["deu"] },
+    { audioCodec: "ac3" },
+    { videoCodec: "h264" },
+    { hdr: true },
+    { videoFrameRate: null },
+    { subtitleLanguages: ["spa"] },
+    {
+      parts: [
+        { file: "/2a", size: 500 },
+        { file: "/2b", size: 500 },
+      ],
+    },
+  ]) {
+    assert.deepEqual(
+      plan(item(row.media[0], copy(2, { ...metadata, ...diff })), balanced)
+        .suggestions,
+      [],
+    );
+  }
+});
+test("all policies respect HD fallback and whole-title safety checks", () => {
+  const row = item(
+    copy(1, { width: 3840, height: 2160 }),
+    copy(2),
+    copy(3, { width: 1280, height: 720 }),
+  );
+  for (const s of [defaults, individual, balanced, all]) {
+    const settings = { ...s, keepHD: true };
+    assert.deepEqual(plan(row, settings).suggestions, ["a:3"]);
+    for (const badRow of [
+      { ...row, changed: true },
+      { ...row, ignored: true },
+      item(...row.media, copy(4, { available: false })),
+      item(...row.media, copy(4, { parts: copy(1).parts })),
+    ])
+      assert.deepEqual(plan(badRow, settings).suggestions, []);
+  }
 });

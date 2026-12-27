@@ -9,31 +9,43 @@ export const rules = {
   hdr: "Widest, then HDR, then largest file",
   hevc: "Widest, then HEVC, then largest file",
 };
+export const policies = {
+  strict: "Strict",
+  individual: "Per copy",
+  balanced: "Balanced",
+  all: "All eligible",
+};
+export type Policy = keyof typeof policies;
 export type Settings = {
   pageSize: number;
   rule: keyof typeof rules;
   shallow: boolean;
   keepHD: boolean;
-  skip: boolean;
+  policy: Policy;
 };
 export const defaults: Settings = {
   pageSize: 25,
   rule: "width",
   shallow: false,
   keepHD: false,
-  skip: true,
+  policy: "strict",
 };
 export const sizes = [10, 25, 50, 100];
 export const storageKey = "cleanarr.review.v1";
 export function loadSettings(): Settings {
   try {
     const s = JSON.parse(localStorage.getItem(storageKey) || "null");
+    // Preserve saved decisions from the original skip-flagged checkbox.
+    if (s && s.policy === undefined && typeof s.skip === "boolean")
+      s.policy = s.skip ? "strict" : "all";
     if (
       s &&
       sizes.includes(s.pageSize) &&
       Object.hasOwn(rules, s.rule) &&
       typeof s.rule === "string" &&
-      ["shallow", "keepHD", "skip"].every((key) => typeof s[key] === "boolean")
+      typeof s.policy === "string" &&
+      Object.hasOwn(policies, s.policy) &&
+      ["shallow", "keepHD"].every((key) => typeof s[key] === "boolean")
     )
       return s;
   } catch {
@@ -75,6 +87,39 @@ const hd = (c: Copy) =>
   (c.width >= 1800 && c.width < 2100);
 const uhd = (c: Copy) =>
   c.videoResolution === "4k" || c.height >= 2160 || c.width >= 3800;
+// Plex metadata can suggest a match, but cannot establish file identity.
+function matchingMetadata(a: Copy, b: Copy) {
+  const keys = [
+    "width",
+    "height",
+    "duration",
+    "videoCodec",
+    "videoFrameRate",
+    "videoResolution",
+    "audioCodec",
+    "audioChannels",
+    "container",
+    "bitrate",
+  ] as const;
+  return (
+    a.parts.length === 1 &&
+    b.parts.length === 1 &&
+    size(a) === size(b) &&
+    keys.every((key) => !!a[key] && a[key] === b[key]) &&
+    typeof a.hdr === "boolean" &&
+    a.hdr === b.hdr &&
+    (["audioLanguages", "subtitleLanguages"] as const).every((key) => {
+      const left = a[key],
+        right = b[key];
+      return (
+        left &&
+        right &&
+        left.length === right.length &&
+        left.every((v, i) => v === right[i])
+      );
+    })
+  );
+}
 export function plan(item: Item, s: Settings) {
   const warnings = new Set<string>();
   const sorted = [...item.media].sort(
@@ -109,35 +154,48 @@ export function plan(item: Item, s: Settings) {
     )
   )
     warnings.add("Incomplete metadata");
+  const groupWarnings = [...warnings];
+  const reasons = new Map<number, string[]>();
+  const blocked = shared || unavailable || item.changed || item.ignored;
+  const suggestions: string[] = [];
   for (const c of candidates) {
+    const flags: string[] = [];
     const k = hdCopy && hd(c) ? hdCopy : first;
-    if (compare(k, c, s.rule) === 0) warnings.add("Ranking tie");
+    if (compare(k, c, s.rule) === 0) flags.push("Ranking tie");
     if (Math.abs(c.duration - k.duration) > 60000)
-      warnings.add("Runtime differs by over 1 min");
-    if (c.audioChannels > k.audioChannels) warnings.add("More audio channels");
-    if (c.bitrate > k.bitrate) warnings.add("Higher bitrate");
-    if (c.height > k.height) warnings.add("Taller frame");
-    if (c.hdr && !k.hdr) warnings.add("HDR loss");
-    if (hd(c) && uhd(k)) warnings.add("HD fallback");
+      flags.push("Runtime differs by over 1 min");
+    if (c.audioChannels > k.audioChannels) flags.push("More audio channels");
+    if (c.bitrate > k.bitrate) flags.push("Higher bitrate");
+    if (c.height > k.height) flags.push("Taller frame");
+    if (c.hdr && !k.hdr) flags.push("HDR loss");
+    if (hd(c) && uhd(k)) flags.push("HD fallback");
     if (c.audioLanguages?.some((x) => !k.audioLanguages?.includes(x)))
-      warnings.add("Extra audio language");
+      flags.push("Extra audio language");
     if (c.subtitleLanguages?.some((x) => !k.subtitleLanguages?.includes(x)))
-      warnings.add("Extra subtitle language");
+      flags.push("Extra subtitle language");
+    const matched =
+      flags.length === 1 &&
+      flags[0] === "Ranking tie" &&
+      matchingMetadata(c, k);
+    if (matched) flags[0] = "Matching metadata, contents unverified";
+    reasons.set(c.id, flags);
+    for (const flag of flags) warnings.add(flag);
+    if (
+      !blocked &&
+      eligible(item, c) &&
+      (s.policy === "all" ||
+        (!groupWarnings.length &&
+          (!flags.length || (s.policy === "balanced" && matched))))
+    ) {
+      suggestions.push(identity(item, c));
+    }
   }
-  const blocked =
-    shared ||
-    unavailable ||
-    item.changed ||
-    item.ignored ||
-    (s.skip && warnings.size > 0);
   return {
     keep,
+    reasons,
+    groupWarnings,
     warnings: [...warnings],
-    suggestions: blocked
-      ? []
-      : candidates
-          .filter((c) => eligible(item, c))
-          .map((c) => identity(item, c)),
+    suggestions: s.policy === "strict" && warnings.size ? [] : suggestions,
   };
 }
 export function description(c: Copy) {

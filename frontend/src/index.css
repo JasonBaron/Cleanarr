@@ -128,11 +128,11 @@ button:disabled {
   gap: 6px;
   padding-bottom: 10px;
 }
-.tabs button:not(:last-child) {
+.tabs > button:not(:last-child) {
   background: transparent;
   border-color: transparent;
 }
-.tabs button.active:not(:last-child) {
+.tabs > button.active:not(:last-child) {
   background: #d4eee9;
   color: #00574e;
 }
@@ -318,7 +318,7 @@ progress {
   }
 }
 dialog.prefs {
-  width: min(500px, 94vw);
+  width: min(575px, 94vw);
 }
 .prefs label {
   margin: 16px 0;
@@ -360,4 +360,125 @@ dialog.prefs {
 }
 .review {
   overflow-wrap: anywhere;
+}
+.copyNote {
+  color: #81420b;
+  font-weight: 550;
+}
+.copyNote:empty {
+  display: none;
+}
+.prefs .preview {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #e7f5f2;
+}
+@media print {
+  .actions {
+    position: static;
+  }
+  .copy,
+  .item {
+    break-inside: avoid;
+  }
+  .poster {
+    display: none;
+  }
+}
+.prefs label[for] {
+  font-weight: 600;
+  margin: 13px 0 5px;
+}
+.prefs label:has(input) {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.prefs label small {
+  margin-top: 0;
+}
+.prefs p {
+  margin: 8px 0;
+  font-size: 14px;
+  color: #48606b;
+}
+.prefField {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+  align-items: center;
+  gap: 10px;
+}
+.helpButton {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  font-size: 18px;
+  color: #00695e;
+  border: 1px solid #8dbbb6;
+  padding: 0;
+}
+.helpButton:hover {
+  background: #d4eee9;
+}
+.guide {
+  width: min(630px, 94vw);
+  padding-top: 0;
+}
+.guideHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  position: sticky;
+  top: 0;
+  background: white;
+  padding: 15px 0;
+  border-bottom: 1px solid #dce6eb;
+}
+.guideHead button {
+  flex-shrink: 0;
+}
+.guide p {
+  margin: 12px 0;
+  line-height: 1.5;
+  color: inherit;
+}
+.optionCard {
+  text-align: left;
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  line-height: 1.45;
+  font-weight: 400;
+}
+.optionCard[aria-pressed="true"] {
+  background: #ecf9f5;
+  border-color: #158174;
+}
+.optionCard span,
+.optionCard b {
+  display: block;
+  margin-top: 4px;
+}
+.optionCard span {
+  color: #405864;
+}
+.optionCard b {
+  color: #00695e;
+  font-size: 13px;
+}
+@media (max-width: 580px) {
+  dialog.prefs {
+    padding: 16px;
+  }
+  .guide {
+    padding: 0 14px 14px;
+  }
+  .prefs select {
+    font-size: 14px;
+    padding: 9px 4px;
+  }
+  .guideHead h2 {
+    font-size: 16px;
+  }
 }

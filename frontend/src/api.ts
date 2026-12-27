@@ -7,6 +7,7 @@ export interface Copy {
   id: number;
   width: number;
   height: number;
+  container?: string;
   videoCodec: string;
   audioCodec: string;
   videoResolution: string;
