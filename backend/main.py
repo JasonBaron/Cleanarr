@@ -6,6 +6,7 @@ import requests
 from database import Database
 from flask import Flask, Response, jsonify, request
 from jobs import queue
+from managers import ScanManagers, configuration, manager_view
 from plexapi.exceptions import PlexApiException, Unauthorized
 from plexwrapper import PlexSession, PlexWrapper, libraries, validate_key
 from werkzeug.exceptions import BadRequest, HTTPException
@@ -92,7 +93,13 @@ def index():
 
 @app.get("/server/info")
 def info():
-    return PlexWrapper().get_server_info()
+    return {**PlexWrapper().get_server_info(), "managers": list(configuration())}
+
+
+@app.get("/managers/<name>")
+@app.get("/managers/<name>/files/<int:rid>")
+def managers(name, rid=None):
+    return manager_view(name, rid)
 
 
 @app.get("/server/thumbnail")
@@ -128,6 +135,9 @@ def content():
     if not page.isascii() or not page.isdecimal() or len(page) > 7 or int(page) < 1:
         raise BadRequest("Page must be a positive integer.")
     rows, more = PlexWrapper().list_page(int(page), request.path.endswith("/samples"))
+    managers = ScanManagers()
+    for row in rows:
+        managers.annotate(row)
     return jsonify(rows), {"X-Has-More": "1" if more else "0"}
 
 

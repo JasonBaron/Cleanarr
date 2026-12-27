@@ -138,6 +138,16 @@ export function plan(item: Item, s: Settings) {
     (c) =>
       !c.available || !c.id || !c.parts.length || c.parts.some((p) => !p.file),
   );
+  if (item.management?.hold) warnings.add(item.management.reason);
+  if (
+    item.management &&
+    first &&
+    first.management?.state !== "tracked" &&
+    sorted.some((c) => c.management?.state === "tracked")
+  )
+    warnings.add(
+      "Preferred copy differs from the managed file. Compare before importing.",
+    );
   if (item.changed) warnings.add("Scan changed, rescan");
   if (shared) warnings.add("Shared path");
   if (unavailable) warnings.add("File unavailable or unverified");

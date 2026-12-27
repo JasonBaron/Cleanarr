@@ -482,3 +482,37 @@ dialog.prefs {
     font-size: 16px;
   }
 }
+dialog.managers {
+  width: min(900px, 96vw);
+  padding: clamp(12px, 3vw, 24px);
+  overflow-wrap: anywhere;
+}
+.managers .row {
+  gap: 8px;
+}
+.managers .grow {
+  min-width: 0;
+  flex: 1 1 140px;
+}
+.managerTabs {
+  margin: 14px 0;
+}
+.managers button[aria-pressed="true"] {
+  background: #d4eee9;
+  color: #00574e;
+  border-color: #97cfc6;
+}
+.managerList {
+  max-height: 43vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 12px 0;
+}
+.managerList section {
+  padding: 12px 6px;
+  border-top: 1px solid #d6dfe4;
+}
+.managed {
+  color: #00685e;
+  font-weight: 550;
+}

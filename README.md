@@ -76,3 +76,21 @@ PYTHONPATH=backend .venv/bin/python -m unittest discover -s tests -v
 To refresh Python dependencies, use `uv pip compile --python-version 3.14 --upgrade --generate-hashes -o backend/requirements.txt backend/requirements.in`. For fresh base packages, rebuild with `docker build --pull --no-cache -t local/cleanarr:dev .`.
 
 See the [upstream issue notes](docs/upstream.md) for the failure cases behind the changes.
+
+### Sonarr, Radarr and Lidarr (optional)
+
+Set `MANAGERS_FILE=/run/cleanarr-managers.json` and bind mount a private JSON file there read-only. Allow the container user (UID 10001) to read it. Keep the file outside your checkout. API keys can grant write access even though Cleanarr only sends GET requests. Use a trusted private network or HTTPS. Configure any subset of the three services.
+
+```json
+{
+  "sonarr": {"url":"http://sonarr:8989","webUrl":"https://sonarr.example.org","apiKey":"REPLACE","paths":{"/tv":"/media/tv","/downloads":"/media/incoming/tv"},"downloads":["/media/incoming/tv"]},
+  "radarr": {"url":"http://radarr:7878","webUrl":"https://radarr.example.org","apiKey":"REPLACE","paths":{"/movies":"/media/movies","/downloads":"/media/incoming/movies"},"downloads":["/media/incoming/movies"]},
+  "lidarr": {"url":"http://lidarr:8686","webUrl":"https://lidarr.example.org","apiKey":"REPLACE","paths":{"/music":"/media/music"}}
+}
+```
+
+Use each API server's base URL including any URL prefix. Use `webUrl` for the optional browser link. Map absolute Linux folder prefixes from the manager to Plex with `paths`. List download roots in Plex paths. Verify the mappings before relying on review results. Paths and byte sizes cannot prove file contents or detect hard links.
+
+Open **Managers** to inspect import issues and search the library. **View files** shows reported quality, cutoff status when supplied, and album and track labels for Lidarr. Use the manager to resolve imports, upgrades and incorrect assignments. Refresh reloads that view. Rescan in Cleanarr to update the Plex review. Music stays separate from video cleanup.
+
+A tracked video is protected regardless of the keep preference. Cleanarr holds the group if there is no tracked file, multiple tracked copies or folder owners, a matching queued path, a missed quality cutoff or an incomplete lookup. Only the first 500 queue records are displayed. A larger queue puts that manager's groups on hold. Samples compare only the displayed short versions. The review uses folder, exact path and size matches. A matching title alone never proves ownership. Keep `ALLOW_DELETE=0` during review.

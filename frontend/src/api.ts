@@ -4,6 +4,16 @@ export interface Part {
   size: number;
 }
 export interface Copy {
+  management?: {
+    state: "tracked" | "untracked" | "download";
+    queued: string[];
+    owners: number[];
+    owner?: string;
+    profile?: string;
+    quality?: string;
+    monitored?: boolean;
+    cutoff?: boolean;
+  };
   id: number;
   width: number;
   height: number;
@@ -23,6 +33,13 @@ export interface Copy {
   subtitleLanguages?: string[];
 }
 export interface Item {
+  management?: {
+    name: string;
+    web: string;
+    reason: string;
+    entries: string[];
+    hold: boolean;
+  };
   title: string;
   key: string;
   year: number;
@@ -37,6 +54,7 @@ export interface Item {
   versionCount: number;
 }
 export interface Info {
+  managers?: string[];
   name: string;
   url: string;
   libraries: string[];
@@ -99,6 +117,10 @@ export const label = (item: Item) =>
     : item.title + (item.year ? " (" + item.year + ")" : "");
 export const identity = (item: Item, copy: Copy) => item.key + ":" + copy.id;
 export const eligible = (item: Item, copy: Copy) =>
+  (!item.management ||
+    (!item.management.hold &&
+      (copy.management?.state === "download" ||
+        copy.management?.state === "untracked"))) &&
   !item.ignored &&
   !item.changed &&
   copy.available !== false &&

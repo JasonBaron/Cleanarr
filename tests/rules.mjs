@@ -146,3 +146,16 @@ test("all policies respect HD fallback and whole-title safety checks", () => {
       assert.deepEqual(plan(badRow, settings).suggestions, []);
   }
 });
+test("manager protection applies even to all eligible", () => {
+  const row = item(
+    copy(1, { management: { state: "download" } }),
+    copy(2, { management: { state: "tracked" } }),
+  );
+  row.management = { hold: false };
+  assert.deepEqual(plan(row, all).suggestions, []);
+  row.media.reverse();
+  assert.deepEqual(plan(row, all).suggestions, ["a:1"]);
+  row.management = { hold: true, reason: "Import pending" };
+  assert.deepEqual(plan(row, all).suggestions, []);
+  assert.ok(plan(row, defaults).groupWarnings.includes("Import pending"));
+});

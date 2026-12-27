@@ -4,6 +4,7 @@ import logging
 import threading
 from uuid import uuid4
 
+from managers import ScanManagers, protected
 from plexapi.exceptions import BadRequest as PlexBadRequest
 from plexapi.exceptions import NotFound, PlexApiException, Unauthorized
 from plexwrapper import PlexWrapper, can_delete, validate_key
@@ -56,9 +57,14 @@ class Job:
 
 def scan(job):
     plex = PlexWrapper()
+    managers = ScanManagers()
     seen = set()
     while not job.cancelled.is_set():
         items, more = plex.list_page(job.page + 1, samples=job.kind == "samples")
+        for item in items:
+            if job.cancelled.is_set():
+                return
+            managers.annotate(item)
         with job.lock:
             for item in items:
                 if item["key"] not in seen:
@@ -97,6 +103,10 @@ def plan_batch(scan_job, scan_id, selections):
         ids = selected.setdefault(key, set())
         if not media or not media["parts"] or mid in ids:
             raise BadRequest("Invalid or repeated media selection.")
+        if protected(item, media):
+            raise Conflict(
+                "Protected by a media manager. Resolve the import or upgrade there first."
+            )
         ids.add(mid)
         if len(ids) >= item["versionCount"]:
             raise Conflict("Leave at least one copy of each title.")

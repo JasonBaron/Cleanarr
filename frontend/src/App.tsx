@@ -2,6 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, bytes, eligible, identity, label, size } from "./api";
 import type { Info, Item, Job, Mode, Result } from "./api";
 
+import Managers, {
+  managerLabel,
+  managementText,
+  matchesManager,
+  type Target,
+} from "./Managers";
 import Preferences from "./Settings";
 import { description, loadSettings, plan, policies, rules } from "./rules";
 const errorText = (error: unknown) =>
@@ -14,6 +20,8 @@ const modes: Array<[Mode, string]> = [
 export default function App() {
   const [settings, setSettings] = useState(loadSettings);
   const { pageSize } = settings;
+  const [manager, setManager] = useState<Target>();
+  const [scope, setScope] = useState("");
   const [flagged, setFlagged] = useState(false);
   const [info, setInfo] = useState<Info>();
   const [total, setTotal] = useState(0);
@@ -41,6 +49,7 @@ export default function App() {
   );
   const filtered = items.filter(
     (item) =>
+      matchesManager(item, scope) &&
       (showIgnored || !item.ignored) &&
       (!library || item.library === library) &&
       (!query ||
@@ -214,6 +223,18 @@ export default function App() {
             </button>
           ))}
           <div className="grow" />
+          {!!info?.managers?.length && (
+            <button onClick={() => setManager({ name: info.managers![0] })}>
+              Managers
+            </button>
+          )}
+          {manager && info?.managers && (
+            <Managers
+              names={info.managers}
+              initial={manager}
+              close={() => setManager(undefined)}
+            />
+          )}
           <Preferences
             items={mode === "dupes" && ready ? filtered : undefined}
             flagged={flagged}
@@ -326,6 +347,24 @@ export default function App() {
                   <option key={l}>{l}</option>
                 ))}
               </select>
+              {!!info?.managers?.length && (
+                <select
+                  aria-label="Manager filter"
+                  value={scope}
+                  onChange={(e) => {
+                    setScope(e.target.value);
+                    reset();
+                  }}
+                >
+                  <option value="">All manager states</option>
+                  <option value="hold">On hold</option>
+                  <option value="split">Multiple entries</option>
+                  <option value="tracked">Tracked copy</option>
+                  <option value="downloads">Downloads only</option>
+                  <option value="queue">In queue</option>
+                  <option value="cutoff">Below cutoff</option>
+                </select>
+              )}
               <label>
                 <input
                   type="checkbox"
@@ -448,6 +487,16 @@ export default function App() {
                         {item.ignored ? " · ignored" : ""}
                       </small>
                     </div>
+                    {item.management && (
+                      <button
+                        onClick={() =>
+                          setManager({ name: item.management!.name, item })
+                        }
+                      >
+                        {managerLabel(item.management.name)}
+                        {item.management.hold ? " · On hold" : ""}
+                      </button>
+                    )}
                     <a target="_blank" rel="noreferrer" href={item.url}>
                       Plex ↗
                     </a>
@@ -455,6 +504,9 @@ export default function App() {
                       {item.ignored ? "Unignore" : "Ignore"}
                     </button>
                   </div>
+                  {mode === "samples" && item.management?.hold && (
+                    <div className="flags">{item.management.reason}</div>
+                  )}
                   {mode === "dupes" &&
                     !!plans.get(item.key)?.groupWarnings.length && (
                       <div className="flags">
@@ -498,6 +550,11 @@ export default function App() {
                         <div className="file">
                           <strong>{bytes(size(copy))}</strong>{" "}
                           <span>{description(copy)}</span>
+                          {copy.management && (
+                            <small className="managed">
+                              {managementText(copy)}
+                            </small>
+                          )}
                           {mode === "dupes" && !!flags?.length && (
                             <small className="copyNote">
                               {proposed ? "Suggested" : "Check before removal"}{" "}
@@ -602,6 +659,7 @@ export default function App() {
                         <section key={m.id}>
                           <small>
                             <b>Keep</b> · {bytes(size(m))} · {description(m)}
+                            {m.management && <small>{managementText(m)}</small>}
                           </small>
                           {m.parts.map((p) => (
                             <code key={p.id}>{p.file}</code>

@@ -5,6 +5,7 @@ from urllib.parse import quote_plus, urlsplit
 
 import requests
 from database import Database, state_lock
+from managers import ScanManagers, protected
 from plexapi.server import PlexServer
 from werkzeug.exceptions import BadRequest, Conflict, Forbidden, ServiceUnavailable
 
@@ -272,6 +273,15 @@ class PlexWrapper:
                 raise Conflict(
                     "Plex must confirm another accessible copy before deletion."
                 )
+            managers = ScanManagers()
+            if managers.config:
+                row = {
+                    "contentType": item.TYPE,
+                    "media": [media_info(m) for m in item.media],
+                }
+                managers.annotate(row)
+                if protected(row, next(m for m in row["media"] if m["id"] == media_id)):
+                    raise Conflict("Manager protection changed. Rescan before removal.")
             size = sum(p.size or 0 for p in targets[0].parts)
             targets[0].delete()
             try:
