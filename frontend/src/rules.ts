@@ -69,14 +69,22 @@ function compare(a: Copy, b: Copy, rule: Settings["rule"]) {
   );
 }
 const depth = (c: Copy) => c.parts[0]?.file?.split("/").length ?? Infinity;
-const hd = (c: Copy) => c.width >= 1800 && c.width < 2100;
+const hd = (c: Copy) =>
+  c.videoResolution === "1080" ||
+  c.height === 1080 ||
+  (c.width >= 1800 && c.width < 2100);
+const uhd = (c: Copy) =>
+  c.videoResolution === "4k" || c.height >= 2160 || c.width >= 3800;
 export function plan(item: Item, s: Settings) {
   const warnings = new Set<string>();
   const sorted = [...item.media].sort(
     (a, b) => compare(a, b, s.rule) || (s.shallow ? depth(a) - depth(b) : 0),
   );
   const first = sorted[0];
-  const hdCopy = s.keepHD && first?.width >= 3800 ? sorted.find(hd) : undefined;
+  const hdCopy =
+    s.keepHD && first && uhd(first)
+      ? sorted.find((c) => c !== first && hd(c))
+      : undefined;
   const keep = sorted.filter((c) => c === first || c === hdCopy);
   const candidates = sorted.filter((c) => !keep.includes(c));
   const files = sorted.flatMap((c) => c.parts.map((p) => p.file));
@@ -110,7 +118,7 @@ export function plan(item: Item, s: Settings) {
     if (c.bitrate > k.bitrate) warnings.add("Higher bitrate");
     if (c.height > k.height) warnings.add("Taller frame");
     if (c.hdr && !k.hdr) warnings.add("HDR loss");
-    if (hd(c) && k.width >= 3800) warnings.add("HD fallback");
+    if (hd(c) && uhd(k)) warnings.add("HD fallback");
     if (c.audioLanguages?.some((x) => !k.audioLanguages?.includes(x)))
       warnings.add("Extra audio language");
     if (c.subtitleLanguages?.some((x) => !k.subtitleLanguages?.includes(x)))

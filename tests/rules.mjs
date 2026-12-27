@@ -65,3 +65,12 @@ test("skip tradeoffs and never auto-select changed, missing, shared or ignored g
   ])
     assert.deepEqual(plan(x, all).suggestions, []);
 });
+
+test("use Plex resolution labels for cropped and narrow releases", () => {
+  const row = item(
+    copy(1, { videoResolution: "4k", width: 3584, height: 2160 }),
+    copy(2, { videoResolution: "1080", width: 1440 }),
+  );
+  assert.deepEqual(plan(row, defaults).warnings, ["HD fallback"]);
+  assert.deepEqual(plan(row, { ...all, keepHD: true }).suggestions, []);
+});
