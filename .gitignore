@@ -2,3 +2,10 @@
 .idea
 venv
 backend/db.json
+
+.env.*
+!.env.template
+.venv/
+__pycache__/
+/db.json
+/frontend/dist/

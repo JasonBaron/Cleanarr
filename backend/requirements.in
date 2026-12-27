@@ -1,0 +1,4 @@
+Flask>=3.1,<4
+gunicorn>=23
+plexapi>=4.17,<5
+requests>=2.32,<3

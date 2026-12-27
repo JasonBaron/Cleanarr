@@ -1,126 +1,168 @@
-import io
+import hmac
+import json
 import os
-import urllib
 
-import requests as requests
-from flask import Flask, jsonify, request, send_file
-from flask_cors import CORS
-
+import requests
 from database import Database
-from logger import get_logger
-from plexwrapper import PlexWrapper
+from flask import Flask, Response, jsonify, request
+from jobs import queue
+from plexapi.exceptions import PlexApiException, Unauthorized
+from plexwrapper import PlexSession, PlexWrapper, libraries, validate_key
+from werkzeug.exceptions import BadRequest, HTTPException
 
 app = Flask(__name__)
-CORS(app)
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
 
-logger = get_logger(__name__)
+
+@app.before_request
+def protect():
+    if request.endpoint == "health":
+        return None
+    password = os.getenv("CLEANARR_PASSWORD", "")
+    if not password:
+        return jsonify(error="Set CLEANARR_PASSWORD to start Cleanarr."), 503
+    auth = request.authorization
+    if (
+        not auth
+        or auth.type != "basic"
+        or auth.username != "cleanarr"
+        or not hmac.compare_digest((auth.password or "").encode(), password.encode())
+    ):
+        return Response(
+            status=401, headers={"WWW-Authenticate": 'Basic realm="Cleanarr"'}
+        )
+    if request.method == "POST" and (
+        not request.is_json or request.headers.get("X-Cleanarr") != "1"
+    ):
+        return jsonify(error="Expected a Cleanarr JSON request."), 403
+
+
+@app.after_request
+def headers(response):
+    response.headers.update(
+        {
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+        }
+    )
+    return response
 
 
 @app.errorhandler(Exception)
-def internal_error(error):
-    logger.error(error)
-    return jsonify({"error": str(error)}), 500
+def error(exc):
+    if isinstance(exc, HTTPException):
+        return jsonify(error=exc.description), exc.code
+    # Plex exceptions can include sensitive URLs and response bodies.
+    app.logger.warning("Request failed (%s)", type(exc).__name__)
+    if isinstance(exc, json.JSONDecodeError):
+        return jsonify(
+            error="Invalid db.json. Back it up and restore a valid copy before scanning."
+        ), 503
+    if isinstance(exc, Unauthorized):
+        return jsonify(error="Plex rejected the configured token."), 502
+    if isinstance(exc, requests.Timeout):
+        return jsonify(error="Plex timed out. Try a smaller PAGE_SIZE."), 504
+    if isinstance(exc, (requests.RequestException, PlexApiException)):
+        return jsonify(
+            error="Plex request failed. Check server, library names and permissions."
+        ), 502
+    return jsonify(
+        error="Cleanarr request failed. Check configuration and storage permissions."
+    ), 500
 
 
-@app.route("/server/info")
-def get_server_info():
-    info = PlexWrapper().get_server_info()
-    return jsonify(info)
+def payload():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        raise BadRequest("Expected a JSON object.")
+    return data
 
 
-@app.route("/server/proxy")
-def get_server_proxy():
-    # Proxy a request to the server - useful when the user
-    # is viewing the cleanarr dash over HTTPS to avoid the browser
-    # blocking untrusted server certs
-    url = request.args.get('url')
-    r = requests.get(url)
-    return send_file(io.BytesIO(r.content), mimetype='image/jpeg')
-
-@app.route("/server/thumbnail")
-def get_server_thumbnail():
-    # Proxy a request to the server - useful when the user
-    # is viewing the cleanarr dash over HTTPS to avoid the browser
-    # blocking untrusted server certs
-    content_key = urllib.parse.unquote(request.args.get('content_key'))
-    url = PlexWrapper().get_thumbnail_url(content_key)
-    r = requests.get(url)
-    return send_file(io.BytesIO(r.content), mimetype='image/jpeg')
-
-@app.route("/content/dupes")
-def get_dupes():
-    page = int(request.args.get("page", 1))
-    dupes = PlexWrapper().get_dupe_content(page)
-    return jsonify(dupes)
+@app.get("/healthz")
+def health():
+    return {"status": "ok"}
 
 
-@app.route("/content/samples")
-def get_samples():
-    samples = PlexWrapper().get_content_sample_files()
-    return jsonify(samples)
+@app.get("/")
+def index():
+    return app.send_static_file("index.html")
 
 
-@app.route("/server/deleted-sizes")
-def get_deleted_sizes():
-    sizes = PlexWrapper().get_deleted_sizes()
-    return jsonify(sizes)
+@app.get("/server/info")
+def info():
+    return PlexWrapper().get_server_info()
 
 
-@app.route("/delete/media", methods=["POST"])
-def delete_media():
-    content = request.get_json()
-    library_name = content["library_name"]
-    content_key = content["content_key"]
-    media_id = content["media_id"]
-
-    PlexWrapper().delete_media(library_name, content_key, media_id)
-
-    return jsonify({"success": True})
-
-
-@app.route("/content/ignore", methods=["POST"])
-def add_ignored_item():
-    content = request.get_json()
-    content_key = content["content_key"]
-
-    db = Database()
-    db.add_ignored_item(content_key)
-
-    return jsonify({"success": True})
-
-
-@app.route("/content/unignore", methods=["POST"])
-def remove_ignored_item():
-    content = request.get_json()
-    content_key = content["content_key"]
-
-    db = Database()
-    db.remove_ignored_item(content_key)
-
-    return jsonify({"success": True})
+@app.get("/server/thumbnail")
+def thumbnail():
+    key = validate_key(request.args.get("content_key"))
+    # Only request the thumbnail of a numeric Plex key from the configured host.
+    with PlexSession() as session:
+        r = session.get(
+            os.environ["PLEX_BASE_URL"].rstrip("/") + key + "/thumb",
+            headers={"X-Plex-Token": os.environ["PLEX_TOKEN"]},
+            timeout=10,
+            stream=True,
+        )
+        with r:
+            mime = r.headers.get("Content-Type", "").split(";")[0]
+            if r.status_code != 200 or mime not in {
+                "image/jpeg",
+                "image/png",
+                "image/webp",
+            }:
+                return "", 404
+            limit = 8 * 1024 * 1024
+            body = r.raw.read(limit + 1, decode_content=True)
+            if len(body) > limit:
+                return "", 413
+            return Response(body, mimetype=mime)
 
 
-# Static File Hosting Hack
-# See https://github.com/tiangolo/uwsgi-nginx-flask-docker/blob/master/deprecated-single-page-apps-in-same-container.md
-@app.route("/")
-def main():
-    index_path = os.path.join(app.static_folder, "index.html")
-    return send_file(index_path)
+@app.get("/content/dupes")
+@app.get("/content/samples")
+def content():
+    page = request.args.get("page", "1")
+    if not page.isascii() or not page.isdecimal() or len(page) > 7 or int(page) < 1:
+        raise BadRequest("Page must be a positive integer.")
+    rows, more = PlexWrapper().list_page(int(page), request.path.endswith("/samples"))
+    return jsonify(rows), {"X-Has-More": "1" if more else "0"}
 
 
-# Everything not declared before (not a Flask route / API endpoint)...
-@app.route("/<path:path>")
-def route_frontend(path):
-    # ...could be a static file needed by the front end that
-    # doesn't use the `static` path (like in `<script src="bundle.js">`)
-    file_path = os.path.join(app.static_folder, path)
-    if os.path.isfile(file_path):
-        return send_file(file_path)
-    # ...or should be handled by the SPA's "router" in front end
-    else:
-        index_path = os.path.join(app.static_folder, "index.html")
-        return send_file(index_path)
+@app.get("/server/deleted-sizes")
+def totals():
+    sizes = Database().totals()
+    return {name: sizes.get(name, 0) for name in libraries()}
 
 
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=os.getenv("PORT", "80"))
+@app.get("/jobs")
+def current_job():
+    job = queue.current
+    if not job:
+        return {"job": None}
+    offset = request.args.get("offset", 0, type=int)
+    if request.args.get("id") != job.id:
+        offset = 0
+    return {"job": job.snapshot(max(0, offset))}
+
+
+@app.post("/jobs")
+def start_job():
+    data = payload()
+    return queue.start(data.get("kind"), data.get("entries"), data.get("scanId")), 202
+
+
+@app.post("/jobs/stop")
+def stop_job():
+    return queue.stop(payload().get("id"))
+
+
+@app.post("/content/ignore")
+@app.post("/content/unignore")
+def ignore():
+    Database().ignore(
+        validate_key(payload().get("content_key")), request.path == "/content/ignore"
+    )
+    return {"success": True}

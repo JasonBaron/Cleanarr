@@ -1,59 +1,58 @@
+"""Keep the upstream TinyDB file format. One process, serialized writes."""
+
+import json
 import os
+import tempfile
 import threading
+from contextlib import contextmanager
+from pathlib import Path
 
-from tinydb import TinyDB, where
-from tinydb.table import Document
-
-from logger import get_logger
-
-DELETED_SIZE_DOC_ID = 1
-IGNORED_ITEMS_TABLE = 'ignored'
+state_lock = threading.RLock()
 
 
-logger = get_logger(__name__)
-
-
-class Database(object):
+class Database:
     def __init__(self):
-        logger.debug("DB Init")
-        config_dir = os.environ.get("CONFIG_DIR", "")  # Will be set by Dockerfile
-        self.local = threading.local()
-        logger.debug("DB Init Success")
+        self.path = Path(os.getenv("CONFIG_DIR", ".")) / "db.json"
 
-    def get_db(self):
-        if not hasattr(self.local, 'db'):
-            config_dir = os.environ.get("CONFIG_DIR", "")
-            self.local.db = TinyDB(os.path.join(config_dir, 'db.json'))
-        return self.local.db
+    def read(self):
+        with state_lock:
+            if not self.path.exists():
+                return {}
+            return json.loads(self.path.read_text(encoding="utf-8") or "{}")
 
-    def set_deleted_size(self, library_name, deleted_size):
-        logger.debug("library_name %s, deleted_size %s", library_name, deleted_size)
-        self.get_db().upsert(Document({
-            library_name: deleted_size
-        }, doc_id=DELETED_SIZE_DOC_ID))
+    @contextmanager
+    def update(self):
+        with state_lock:
+            data = self.read()
+            yield data
+            with tempfile.NamedTemporaryFile(
+                "w", dir=self.path.parent, delete=False
+            ) as tmp:
+                try:
+                    json.dump(data, tmp)
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                    os.replace(tmp.name, self.path)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
 
-    def get_deleted_size(self, library_name):
-        logger.debug("library_name %s", library_name)
-        data = self.get_db().get(doc_id=DELETED_SIZE_DOC_ID)
-        if data is not None:
-            if library_name in data:
-                return data[library_name]
-        return 0
+    def ignored(self):
+        return {row["key"] for row in self.read().get("ignored", {}).values()}
 
-    def get_ignored_item(self, content_key):
-        logger.debug("content_key %s", content_key)
-        table = self.get_db().table(IGNORED_ITEMS_TABLE)
-        data = table.get(where('key') == content_key)
-        return data
+    def ignore(self, key, enabled):
+        with self.update() as data:
+            table = data.setdefault("ignored", {})
+            matches = [k for k, row in table.items() if row["key"] == key]
+            if enabled and not matches:
+                table[str(max(map(int, table), default=0) + 1)] = {"key": key}
+            if not enabled:
+                for k in matches:
+                    del table[k]
 
-    def add_ignored_item(self, content_key):
-        logger.debug("content_key %s", content_key)
-        table = self.get_db().table(IGNORED_ITEMS_TABLE)
-        table.insert({
-            'key': content_key
-        })
+    def totals(self):
+        return self.read().get("_default", {}).get("1", {})
 
-    def remove_ignored_item(self, content_key):
-        logger.debug("content_key %s", content_key)
-        table = self.get_db().table(IGNORED_ITEMS_TABLE)
-        table.remove(where('key') == content_key)
+    def record(self, library, size):
+        with self.update() as data:
+            totals = data.setdefault("_default", {}).setdefault("1", {})
+            totals[library] = totals.get(library, 0) + size
