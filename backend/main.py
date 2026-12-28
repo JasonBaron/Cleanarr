@@ -5,6 +5,7 @@ import secrets
 
 import requests
 from database import Database
+from downloads import download_view
 from flask import Flask, Response, jsonify, request
 from flask_wtf.csrf import CSRFError, CSRFProtect, generate_csrf
 from jobs import queue
@@ -128,6 +129,12 @@ def info():
 @app.get("/managers/<name>/files/<int:rid>")
 def managers(name, rid=None):
     return manager_view(name, rid)
+
+
+@app.get("/managers/<name>/downloads")
+@app.get("/managers/<name>/downloads/<key>")
+def downloads(name, key=None):
+    return download_view(name, key)
 
 
 @app.get("/server/thumbnail")

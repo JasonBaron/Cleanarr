@@ -94,3 +94,9 @@ Use each API server's base URL including any URL prefix. Use `webUrl` for the op
 Open **Managers** to inspect import issues and search the library. **View files** shows reported quality, cutoff status when supplied, and album and track labels for Lidarr. Use the manager to resolve imports, upgrades and incorrect assignments. Refresh reloads that view. Rescan in Cleanarr to update the Plex review. Music stays separate from video cleanup.
 
 A tracked video is protected regardless of the keep preference. Cleanarr holds the group if there is no tracked file, multiple tracked copies or folder owners, a matching queued path, a missed quality cutoff or an incomplete lookup. Only the first 500 queue records are displayed. A larger queue puts that manager's groups on hold. Samples compare only the displayed short versions. The review uses folder, exact path and size matches. A matching title alone never proves ownership. Keep `ALLOW_DELETE=0` during review.
+
+### Download folder review
+
+Open **Managers → Downloads** to see top-level release folders under the configured download roots. Open a title’s manager first to filter the list to that title. **Preview import** asks the manager to parse one folder and shows its proposed library folder, rejection reason and existing file matches. This performs GET requests only. Files loose at the root are outside this view.
+
+Check the download client even when a path has no queue match. For a missing file, open the manager and use Manual Import to confirm the exact movie, episodes or album and the quality. An accepted preview may still replace a file. Verify the final library file and confirm the client has finished before considering source cleanup. Cleanarr never moves or deletes files through the Downloads tab.

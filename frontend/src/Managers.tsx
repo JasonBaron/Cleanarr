@@ -1,3 +1,4 @@
+import Downloads from "./Downloads";
 import { useEffect, useRef, useState } from "react";
 import { api, bytes } from "./api";
 import type { Item, Copy } from "./api";
@@ -222,141 +223,163 @@ function Library({ target }: { target: Target }) {
         >
           {kind} ({entries.length})
         </button>
+        <button
+          aria-pressed={tab === "downloads"}
+          onClick={() => select("downloads")}
+        >
+          Downloads
+        </button>
         <div className="grow" />
         {web && (
           <a
             target="_blank"
             rel="noreferrer"
-            href={web + (queued ? "/activity/queue" : "")}
+            href={
+              web +
+              (queued
+                ? "/activity/queue"
+                : tab === "downloads"
+                  ? "/wanted/missing"
+                  : "")
+            }
           >
             Open {managerLabel(name)} ↗
           </a>
         )}
       </div>
-      {queued ? (
-        <p className="sub">
-          Review blocked or failed imports in {managerLabel(name)}. Check the
-          destination and compare the existing file before manual import.{" "}
-          {queue.records.length < queue.total &&
-            "Showing the first " + queue.records.length + " queue records."}
-        </p>
-      ) : tab === "matches" && item ? (
-        <p className="sub">
-          {item.seriesTitle || item.title} ·{" "}
-          {item.management?.reason ||
-            "Compare the tracked file with the preferred copy before upgrading."}
-        </p>
-      ) : null}
-      <div className="row filters">
-        <input
-          type="search"
-          aria-label="Search manager"
-          placeholder={
-            queued
-              ? "Search releases or import errors"
-              : "Search names, folders or profiles"
-          }
-          value={query}
-          onChange={(e) => {
-            search(e.target.value);
-            reset();
-          }}
-        />
-        {queued && (
-          <label>
+      {tab === "downloads" ? (
+        <Downloads name={name} item={item} />
+      ) : (
+        <>
+          {queued ? (
+            <p className="sub">
+              Review blocked or failed imports in {managerLabel(name)}. Check
+              the destination and compare the existing file before manual
+              import.{" "}
+              {queue.records.length < queue.total &&
+                "Showing the first " + queue.records.length + " queue records."}
+            </p>
+          ) : tab === "matches" && item ? (
+            <p className="sub">
+              {item.seriesTitle || item.title} ·{" "}
+              {item.management?.reason ||
+                "Compare the tracked file with the preferred copy before upgrading."}
+            </p>
+          ) : null}
+          <div className="row filters">
             <input
-              type="checkbox"
-              checked={issues}
+              type="search"
+              aria-label="Search manager"
+              placeholder={
+                queued
+                  ? "Search releases or import errors"
+                  : "Search names, folders or profiles"
+              }
+              value={query}
               onChange={(e) => {
-                onlyIssues(e.target.checked);
+                search(e.target.value);
                 reset();
               }}
             />
-            Issues only ({queue.records.filter((r) => r.warning).length})
-          </label>
-        )}
-      </div>
-      <div className="managerList" ref={panel}>
-        {!visible.length && (
-          <p>
-            {tab === "matches" && !ids.size
-              ? "No manager folder matches these paths. Check the queue and search the library before importing."
-              : "No matching records."}
-          </p>
-        )}
-        {tab === "matches" && item && (
-          <button
-            onClick={() => {
-              select("library");
-              search(item.seriesTitle || item.title);
-            }}
-          >
-            Search by title
-          </button>
-        )}
-        {visible.slice(page * limit, (page + 1) * limit).map((r) => {
-          const owner = "state" in r ? catalog.get(r.owner ?? 0) : r;
-          return (
-            <section key={r.id}>
-              <div className="row">
-                <strong className="grow">
-                  {r.title}
-                  {"year" in r && !!r.year ? " (" + r.year + ")" : ""}
-                </strong>
-                {owner && (
-                  <button onClick={() => setEntry(owner)}>View files</button>
-                )}
-              </div>
-              {"state" in r && (
-                <>
-                  <small className={r.warning ? "copyNote" : ""}>
-                    {[readable(r.state), r.quality, r.reason]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </small>
-                  <code>{r.path}</code>
-                </>
-              )}
-              {owner && (
-                <>
-                  <small>
-                    {[
-                      owner.title,
-                      owner.profile,
-                      owner.monitored ? "Monitored" : "Unmonitored",
-                      owner.count + " files",
-                      bytes(owner.bytes),
-                    ].join(" · ")}
-                  </small>
-                  <code>{owner.folder}</code>
-                </>
-              )}
-            </section>
-          );
-        })}
-      </div>
-      {visible.length > limit && (
-        <div className="row pager">
-          <button
-            disabled={!page}
-            onClick={() => {
-              setPage(page - 1);
-              panel.current?.scrollTo(0, 0);
-            }}
-          >
-            Previous
-          </button>
-          {page + 1} / {Math.ceil(visible.length / limit)}
-          <button
-            disabled={(page + 1) * limit >= visible.length}
-            onClick={() => {
-              setPage(page + 1);
-              panel.current?.scrollTo(0, 0);
-            }}
-          >
-            Next
-          </button>
-        </div>
+            {queued && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={issues}
+                  onChange={(e) => {
+                    onlyIssues(e.target.checked);
+                    reset();
+                  }}
+                />
+                Issues only ({queue.records.filter((r) => r.warning).length})
+              </label>
+            )}
+          </div>
+          <div className="managerList" ref={panel}>
+            {!visible.length && (
+              <p>
+                {tab === "matches" && !ids.size
+                  ? "No manager folder matches these paths. Check the queue and search the library before importing."
+                  : "No matching records."}
+              </p>
+            )}
+            {tab === "matches" && item && (
+              <button
+                onClick={() => {
+                  select("library");
+                  search(item.seriesTitle || item.title);
+                }}
+              >
+                Search by title
+              </button>
+            )}
+            {visible.slice(page * limit, (page + 1) * limit).map((r) => {
+              const owner = "state" in r ? catalog.get(r.owner ?? 0) : r;
+              return (
+                <section key={r.id}>
+                  <div className="row">
+                    <strong className="grow">
+                      {r.title}
+                      {"year" in r && !!r.year ? " (" + r.year + ")" : ""}
+                    </strong>
+                    {owner && (
+                      <button onClick={() => setEntry(owner)}>
+                        View files
+                      </button>
+                    )}
+                  </div>
+                  {"state" in r && (
+                    <>
+                      <small className={r.warning ? "copyNote" : ""}>
+                        {[readable(r.state), r.quality, r.reason]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </small>
+                      <code>{r.path}</code>
+                    </>
+                  )}
+                  {owner && (
+                    <>
+                      <small>
+                        {[
+                          owner.title,
+                          owner.profile,
+                          owner.monitored ? "Monitored" : "Unmonitored",
+                          owner.count + " files",
+                          bytes(owner.bytes),
+                        ].join(" · ")}
+                      </small>
+                      <code>{owner.folder}</code>
+                    </>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+          {visible.length > limit && (
+            <div className="row pager">
+              <button
+                disabled={!page}
+                onClick={() => {
+                  setPage(page - 1);
+                  panel.current?.scrollTo(0, 0);
+                }}
+              >
+                Previous
+              </button>
+              {page + 1} / {Math.ceil(visible.length / limit)}
+              <button
+                disabled={(page + 1) * limit >= visible.length}
+                onClick={() => {
+                  setPage(page + 1);
+                  panel.current?.scrollTo(0, 0);
+                }}
+              >
+                Next
+              </button>
+            </div>
+          )}
+        </>
       )}
     </>
   );
