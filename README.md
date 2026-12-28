@@ -7,7 +7,7 @@ Review duplicate copies and short videos in Plex movie and TV libraries. This fo
 Docker with Compose and Make are enough. No token or media mount is needed for the demo.
 
 ```sh
-git clone --branch modernize/runtime-and-plex https://github.com/JasonBaron/Cleanarr.git
+git clone https://github.com/JasonBaron/Cleanarr.git
 cd Cleanarr
 make test
 make demo
@@ -27,7 +27,7 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Open [Cleanarr](http://127.0.0.1:5055) with username `cleanarr` and your own password. Keep the loopback binding. Use a trusted TLS reverse proxy if you need remote access. HTTP Basic credentials require transport protection. The health check at `/healthz` only checks that the web service responds.
+Open [Cleanarr](http://127.0.0.1:5055) with username `cleanarr` and your own password. Keep the loopback binding. Use a trusted TLS reverse proxy if you need remote access. HTTP Basic credentials require transport protection. The session cookie requires HTTPS or a browser that treats loopback as secure. Forward the original Host header through your proxy. Browser writes require the authenticated session cookie, a fresh token from `GET /server/csrf` in `X-CSRFToken`, `X-Cleanarr: 1` and JSON. Reload old tabs after upgrading. The health check at `/healthz` only checks that the web service responds.
 
 | Setting | Meaning |
 | --- | --- |
@@ -68,12 +68,12 @@ Python 3.14, Flask, Gunicorn and PlexAPI serve a React 19 / TypeScript / Vite UI
 
 ```sh
 uv venv --python 3.14
-uv pip sync backend/requirements.txt
+uv pip sync --require-hashes --only-binary :all: backend/requirements.txt tests/requirements.txt
 PYTHONPATH=backend .venv/bin/python -m unittest discover -s tests -v
 (cd frontend && npm ci --ignore-scripts && npm run build && npm audit)
 ```
 
-To refresh Python dependencies, use `uv pip compile --python-version 3.14 --upgrade --generate-hashes -o backend/requirements.txt backend/requirements.in`. For fresh base packages, rebuild with `docker build --pull --no-cache -t local/cleanarr:dev .`.
+To refresh Python dependencies, use `uv pip compile --python-version 3.14 --upgrade --only-binary :all: --generate-hashes -o backend/requirements.txt backend/requirements.in`. Update the separate coverage lock the same way using `tests/requirements.in` and `tests/requirements.txt`. For fresh base packages, rebuild with `docker build --pull --no-cache -t local/cleanarr:dev .`.
 
 See the [upstream issue notes](docs/upstream.md) for the failure cases behind the changes.
 

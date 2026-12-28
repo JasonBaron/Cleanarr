@@ -53,9 +53,12 @@ class TestCleanarr(unittest.TestCase):
         self.enterContext(patch("requests.Session.send", side_effect=self.fake.send))
         self.enterContext(patch("main.queue", self.queue))
         self.client = app.test_client()
+        self.token = self.client.get("/server/csrf", auth=AUTH).json["token"]
 
     def post(self, data, path="/jobs"):
-        return self.client.post(path, json=data, auth=AUTH, headers=HEADERS)
+        return self.client.post(
+            path, json=data, auth=AUTH, headers={**HEADERS, "X-CSRFToken": self.token}
+        )
 
     def wait(self):
         deadline = time.monotonic() + 45
@@ -180,6 +183,74 @@ class TestCleanarr(unittest.TestCase):
         os.environ["ALLOW_DELETE"] = "0"
         self.assertEqual(self.post({"kind": "delete", "entries": []}).status_code, 403)
         self.assertFalse(self.fake.requests)
+
+    def test_csrf_and_same_origin(self):
+        self.assertEqual(self.client.get("/server/csrf").status_code, 401)
+        other = app.test_client()
+        response = other.get("/server/csrf", auth=AUTH)
+        for flag in ("Secure", "HttpOnly", "SameSite=Strict", "Path=/"):
+            self.assertIn(flag, response.headers["Set-Cookie"])
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        for path in ("/jobs", "/jobs/stop", "/content/ignore", "/content/unignore"):
+            for extra in (
+                {},
+                {"X-CSRFToken": response.json["token"]},
+                {"X-CSRFToken": self.token, "Sec-Fetch-Site": "cross-site"},
+            ):
+                r = self.client.post(
+                    path, json={}, auth=AUTH, headers={**HEADERS, **extra}
+                )
+                self.assertEqual(r.status_code, 403)
+            preflight = self.client.options(
+                path,
+                auth=AUTH,
+                headers={
+                    "Origin": "https://external.invalid",
+                    "Access-Control-Request-Method": "POST",
+                },
+            )
+            self.assertNotIn("Access-Control-Allow-Origin", preflight.headers)
+        self.assertFalse(self.fake.requests)
+        headers = {
+            **HEADERS,
+            "X-CSRFToken": self.token,
+            "Referer": "https://localhost/",
+        }
+        data = {"content_key": "/library/metadata/1"}
+        self.assertEqual(
+            self.client.post(
+                "/content/ignore",
+                json=data,
+                auth=AUTH,
+                headers=headers,
+                base_url="https://localhost",
+            ).status_code,
+            200,
+        )
+        headers["Referer"] = "https://external.invalid/"
+        self.assertEqual(
+            self.client.post(
+                "/content/unignore",
+                json=data,
+                auth=AUTH,
+                headers=headers,
+                base_url="https://localhost",
+            ).status_code,
+            403,
+        )
+
+    def test_static_files_confined_and_no_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            static = root / "static"
+            static.mkdir()
+            (static / "index.html").write_text("fixture")
+            (root / "private.txt").write_text("outside")
+            with patch.object(app, "_static_folder", str(static)):
+                with self.client.get("/", auth=AUTH) as r:
+                    self.assertEqual(r.data, b"fixture")
+                for path in ("/private.txt", "/static/../private.txt", "/missing"):
+                    self.assertEqual(self.client.get(path, auth=AUTH).status_code, 404)
 
     def test_stop_and_reject_overlap(self):
         self.fake.delay = 0.03

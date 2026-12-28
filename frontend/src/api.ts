@@ -80,11 +80,19 @@ export interface Job {
 }
 
 export async function api<T>(path: string, data?: unknown): Promise<T> {
+  // Obtain a fresh session-bound token before each write. Never replay a write.
+  const csrf = data ? await api<{ token: string }>("server/csrf") : undefined;
   const response = await fetch("/" + path, {
-    ...(data
+    mode: "same-origin",
+    redirect: "error",
+    ...(csrf
       ? {
           method: "POST",
-          headers: { "Content-Type": "application/json", "X-Cleanarr": "1" },
+          headers: {
+            "Content-Type": "application/json",
+            "X-Cleanarr": "1",
+            "X-CSRFToken": csrf.token,
+          },
           body: JSON.stringify(data),
         }
       : {}),

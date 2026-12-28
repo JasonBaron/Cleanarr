@@ -20,7 +20,7 @@ demo: build
 	    --tmpfs /tmp --tmpfs /config:uid=10001,gid=10001 \
 	    --mount type=bind,src="$(CURDIR)/tests",dst=/fixtures,readonly \
 	    -p 127.0.0.1:15055:8080 $(IMAGE) \
-	    gunicorn -b 0.0.0.0:8080 --pythonpath /fixtures --threads 6 demo:app
+	    gunicorn --config=/app/container_gunicorn.py --pythonpath /fixtures --threads 6 demo:app
 
 .PHONY: scale
 scale: build

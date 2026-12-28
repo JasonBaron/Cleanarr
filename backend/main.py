@@ -1,10 +1,12 @@
 import hmac
 import json
 import os
+import secrets
 
 import requests
 from database import Database
 from flask import Flask, Response, jsonify, request
+from flask_wtf.csrf import CSRFError, CSRFProtect, generate_csrf
 from jobs import queue
 from managers import ScanManagers, configuration, manager_view
 from plexapi.exceptions import PlexApiException, Unauthorized
@@ -12,7 +14,15 @@ from plexwrapper import PlexSession, PlexWrapper, libraries, validate_key
 from werkzeug.exceptions import BadRequest, HTTPException
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
+# The single worker owns both the in-memory job queue and browser sessions.
+app.config.update(
+    MAX_CONTENT_LENGTH=8 * 1024 * 1024,
+    SECRET_KEY=secrets.token_bytes(32),
+    SESSION_COOKIE_NAME="__Host-cleanarr",
+    SESSION_COOKIE_SECURE=True,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Strict",
+)
 
 
 @app.before_request
@@ -32,10 +42,28 @@ def protect():
         return Response(
             status=401, headers={"WWW-Authenticate": 'Basic realm="Cleanarr"'}
         )
-    if request.method == "POST" and (
-        not request.is_json or request.headers.get("X-Cleanarr") != "1"
+    if request.method not in ("GET", "HEAD", "OPTIONS") and (
+        request.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+        or not request.is_json
+        or request.headers.get("X-Cleanarr") != "1"
     ):
         return jsonify(error="Expected a Cleanarr JSON request."), 403
+
+
+# Authenticate before CSRF validation so unauthenticated requests still challenge.
+CSRFProtect(app)
+
+
+@app.errorhandler(CSRFError)
+def invalid_csrf(_exc):
+    return jsonify(
+        error="Request verification failed. Refresh Cleanarr and try again."
+    ), 403
+
+
+@app.get("/server/csrf")
+def csrf_token():
+    return {"token": generate_csrf()}
 
 
 @app.after_request
@@ -44,7 +72,7 @@ def headers(response):
         {
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "no-referrer",
+            "Referrer-Policy": "same-origin",
             "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
         }
     )
