@@ -1,0 +1,47 @@
+name: "JeTreL coverage"
+on:
+  push:
+    branches:
+      - "master"
+      - "jetrel/coverage-v5-44b86cad82fc"
+permissions:
+  contents: "read"
+jobs:
+  flask-smoke:
+    runs-on: "ubuntu-latest"
+    timeout-minutes: 35
+    steps:
+      -
+        uses: "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
+        with:
+          persist-credentials: false
+      -
+        uses: "actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1"
+        with:
+          python-version: "3.12"
+      -
+        name: "Test and measure"
+        working-directory: "backend"
+        run: |
+          python -m pip install -r requirements.txt pytest pytest-cov
+          cat > "$RUNNER_TEMP/check_app.py" <<'PY'
+          import main,flask
+          apps=[a for a in vars(main).values() if isinstance(a,flask.Flask)]
+          assert apps and any(rule.endpoint!='static' for rule in apps[0].url_map.iter_rules())
+          PY
+          PYTHONPATH=. PLEX_BASE_URL=http://127.0.0.1:1 PLEX_TOKEN=dummy LIBRARY_NAMES=Movies PLEX_TIMEOUT=1 python -m coverage run --source=. "$RUNNER_TEMP/check_app.py"
+          python -m coverage xml -o coverage.xml
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as E
+          p=E.parse('coverage.xml')
+          for el in p.findall('.//source'):el.text='/src/'+str(Path.cwd().relative_to(Path(__import__('os').environ['GITHUB_WORKSPACE'])))
+          p.write('coverage.xml')
+          PY
+      -
+        uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+        with:
+          name: "jetrel-coverage-flask-smoke"
+          path: "backend/coverage.xml"
+          if-no-files-found: "error"
+          retention-days: 14
