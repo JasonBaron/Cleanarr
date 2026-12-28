@@ -1,0 +1,17 @@
+name: cleanarr-review
+services:
+  cleanarr:
+    build: .
+    image: local/cleanarr:dev
+    env_file: .env
+    ports:
+      - "127.0.0.1:5055:8080"
+    volumes:
+      - config:/config
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+volumes:
+  config:

@@ -1,344 +1,292 @@
 import os
-import urllib.parse
-from urllib3 import PoolManager
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import re
+from functools import cached_property
+from urllib.parse import quote_plus, urlsplit
 
 import requests
-from plexapi.media import Media, MediaPart, MediaPartStream
+from database import Database, state_lock
+from managers import ScanManagers, protected
 from plexapi.server import PlexServer
-from plexapi.video import Movie, Video, Episode
+from werkzeug.exceptions import BadRequest, Conflict, Forbidden, ServiceUnavailable
 
-from utils import trace_time
-from database import Database
-from logger import get_logger
 
-logger = get_logger(__name__)
+def libraries():
+    return list(
+        dict.fromkeys(
+            name.strip()
+            for name in os.getenv("LIBRARY_NAMES", "Movies").split(";")
+            if name.strip()
+        )
+    )
 
-class HostNameIgnoringAdapter(requests.adapters.HTTPAdapter):
-    def init_poolmanager(self, connections, maxsize, block=..., **pool_kwargs):
-        self.poolmanager = PoolManager(num_pools=connections,
-                                       maxsize=maxsize,
-                                       block=block,
-                                       assert_hostname=False)
 
-class PlexWrapper(object):
+def can_delete():
+    return os.getenv("ALLOW_DELETE") == "1"
+
+
+def validate_key(key):
+    if not isinstance(key, str) or not re.fullmatch(r"/library/metadata/[0-9]+", key):
+        raise BadRequest("Invalid Plex item key.")
+    return key
+
+
+class PlexSession(requests.Session):
+    def request(self, method, url, **kwargs):
+        # The Plex token must never follow a redirect to another endpoint.
+        kwargs["allow_redirects"] = False
+        return super().request(method, url, **kwargs)
+
+
+def media_info(media):
+    return {
+        "id": media.id,
+        "width": media.width,
+        "height": media.height,
+        "videoCodec": media.videoCodec,
+        "videoResolution": media.videoResolution,
+        "videoFrameRate": media.videoFrameRate,
+        "audioCodec": media.audioCodec,
+        "audioChannels": media.audioChannels,
+        "bitrate": media.bitrate,
+        "duration": media.duration,
+        "container": media.container,
+        "parts": [{"id": p.id, "file": p.file, "size": p.size} for p in media.parts],
+    }
+
+
+def web_url(baseurl):
+    value = (os.getenv("PLEX_WEB_URL", "").strip() or baseurl).rstrip("/")
+    try:
+        url = urlsplit(value)
+        if (
+            url.scheme in ("http", "https")
+            and url.hostname
+            and url.username is None
+            and not url.query
+            and not url.fragment
+            and not re.search(r"[\s\\?#]", value)
+            and url.port != 0
+        ):
+            return value
+    except ValueError:
+        pass
+    raise ServiceUnavailable("Use an HTTP or HTTPS base URL for PLEX_WEB_URL.")
+
+
+def stream_details(media):
+    parts = media.findall("Part")
+    video = media.findall("./Part/Stream[@streamType='1']")
+
+    def languages(kind):
+        return sorted(
+            {
+                s.get("languageCode")
+                for s in media.findall(f"./Part/Stream[@streamType='{kind}']")
+                if s.get("languageCode") not in (None, "", "und")
+            }
+        )
+
+    return {
+        "available": bool(parts)
+        and all(p.get("exists") == "1" and p.get("accessible") == "1" for p in parts),
+        "videoKnown": bool(video),
+        "hdr": any(
+            s.get("colorTrc") in ("smpte2084", "arib-std-b67")
+            or s.get("DOVIPresent") == "1"
+            or "HDR" in s.get("displayTitle", "")
+            for s in video
+        ),
+        "audioLanguages": languages(2),
+        "subtitleLanguages": languages(3),
+    }
+
+
+class PlexWrapper:
     def __init__(self):
-        self.baseurl = os.environ.get("PLEX_BASE_URL")
-        token = os.environ.get("PLEX_TOKEN")
-        self.page_size = int(os.environ.get("PAGE_SIZE", 50))
-        self.libraries = [
-            x.strip()
-            for x in os.environ.get("LIBRARY_NAMES", "Movies").split(";")
-            if x.strip() != ""
-        ]
-        timeout = int(os.environ.get("PLEX_TIMEOUT",60*60))
-        
-        logger.debug("PlexWrapper Init")
-        logger.debug("PLEX_BASE_URL %s", self.baseurl)
-        logger.debug("LIBRARY_NAMES %s", self.libraries)
-
-        session = requests.Session()
-        if os.environ.get("BYPASS_SSL_VERIFY", "0") == "1":
-            session.mount("https://", HostNameIgnoringAdapter())
-        logger.debug("Connecting to Plex...")
-        self.plex = PlexServer(self.baseurl, token, session=session, timeout=timeout)
-        logger.debug("Connected to Plex!")
-
-        logger.debug("Initializing DB...")
+        self.baseurl = os.getenv("PLEX_BASE_URL", "").rstrip("/")
+        token = os.getenv("PLEX_TOKEN", "")
+        url = urlsplit(self.baseurl)
+        if (
+            url.scheme not in ("http", "https")
+            or not url.hostname
+            or url.username is not None
+            or url.query
+            or url.fragment
+            or not token
+            or not libraries()
+        ):
+            raise ServiceUnavailable(
+                "Configure PLEX_BASE_URL, PLEX_TOKEN and LIBRARY_NAMES."
+            )
+        self.weburl = web_url(self.baseurl)
+        self.timeout = max(1, int(os.getenv("PLEX_TIMEOUT", "60")))
+        self.page_size = min(500, max(1, int(os.getenv("PAGE_SIZE", "50"))))
+        self.session = PlexSession()
+        self.plex = PlexServer(
+            self.baseurl, token, session=self.session, timeout=self.timeout
+        )
         self.db = Database()
-        logger.debug("Initialized DB!")
+        self.finished = set()
 
-        self.traces = {}
+    @cached_property
+    def sections(self):
+        sections = [self.plex.library.section(title=name) for name in libraries()]
+        if any(s.title != name for s, name in zip(sections, libraries())):
+            raise BadRequest("Match the configured Plex library names exactly.")
+        return sections
 
-    @trace_time
-    def _get_sections(self):
-        return [self.plex.library.section(title=library) for library in self.libraries]
-
-    @trace_time
-    def get_deleted_sizes(self):
-        sizes = {}
-        for library_name in self.libraries:
-            sizes[library_name] = self.db.get_deleted_size(library_name)
-        return sizes
-
-    @trace_time
     def get_server_info(self):
         return {
-            'name': self.plex.friendlyName,
-            'url': self.baseurl + '/web/index.html'
+            "name": self.plex.friendlyName,
+            "url": self.weburl + "/web/index.html",
+            "libraries": libraries(),
+            "allowDelete": can_delete(),
         }
 
-    @trace_time
-    def get_dupe_content(self, page=1):
-        logger.debug("START")
-        dupes = []
-        with ThreadPoolExecutor() as executor:
-            futures = []
-            logger.debug(f"GET DUPES FOR: {[(x.title, x.type) for x in self._get_sections()]}")
-            for section in self._get_sections():
-                future = executor.submit(self.get_dupe_content_for_section, page, section)
-                futures.append(future)
-
-            for future in as_completed(futures):
-                results = future.result()
-                if results:
-                    dupes = dupes + results
-
-        return dupes
-
-    @trace_time
-    def get_dupe_content_for_section(self, page, section):
-        if section.type not in ("movie", "show"):
-            return {}
-        dupes = []
-        duplicate=True
-        # undocumented environment variable purely for development purposes.
-        # instead of looking for duplicates, this will look for non-duplicates
-        # which can be useful when wanting to test the UI against a larger dataset
-        if os.getenv("CHAOS_NOT_DUPLICATE", "0") == "1":
-            duplicate=False
-        to_dict_func = self.movie_to_dict
-        if section.type == "episode":
-            to_dict_func = self.episode_to_dict
-        with ThreadPoolExecutor() as executor:
-            futures = []
-            logger.debug("SECTION: %s/%s", section.title, section.type)
-            offset = (page - 1) * self.page_size
-            limit = offset + self.page_size
-            logger.debug(
-                "Get results for %s/%s from offset %s to limit %s",
-                section.title,
-                section.type,
-                offset,
-                limit,
+    def list_page(self, page, samples=False):
+        items = []
+        more = False
+        ignored = self.db.ignored()
+        for section in self.sections:
+            if section.type not in ("movie", "show") or (
+                page > 1 and section.key in self.finished
+            ):
+                continue
+            kind = "episode" if section.type == "show" else "movie"
+            result = section.search(
+                libtype=kind,
+                container_start=(page - 1) * self.page_size,
+                container_size=self.page_size,
+                maxresults=self.page_size,
+                **({} if samples else {"duplicate": True}),
             )
-            libtype = section.type
-            if libtype == "show":
-                libtype = "episode"
-            results = section.search(duplicate=duplicate, libtype=libtype, container_start=offset, limit=limit)
-            for item in results:
-                if not duplicate or len(item.media) > 1:
-                    future = executor.submit(to_dict_func, item, section.title)
-                    futures.append(future)
-
-            for future in as_completed(futures):
-                dupes.append(future.result())
-
-        return dupes
-
-    # TODO: refactor and multithread
-    @trace_time
-    def get_content_sample_files(self):
-        content = []
-
-        for section in self._get_sections():
-            for mediaContent in section.all():
-                samples = []
-                if mediaContent.TYPE != 'movie' or mediaContent.TYPE != 'episode':
+            # A page can contain zero matches after filtering. Advance using raw Plex rows.
+            total = getattr(result, "totalSize", None)
+            if len(result) == self.page_size and (
+                total is None or page * self.page_size < total
+            ):
+                more = True
+            else:
+                self.finished.add(section.key)
+            for item in result:
+                if item.TYPE != kind:
                     continue
-                for media in mediaContent.media:
-                    if media.duration is None or media.duration < (5 * 60 * 1000):
-                        samples.append(self.media_to_dict(media))
-                if len(samples) > 0:
-                    _media = dict()
-                    if mediaContent.TYPE == 'movie':
-                        _media = self.movie_to_dict(mediaContent, section.title)
-                    elif mediaContent.TYPE == 'episode':
-                        _media = self.episode_to_dict(mediaContent, section.title)
-                    _media["media"] = samples
-                    content.append(_media)
-        return content
+                versions = item.media
+                if samples:
+                    versions = [m for m in versions if 0 < (m.duration or 0) < 300_000]
+                elif len(versions) < 2:
+                    continue
+                if not versions:
+                    continue
+                row = {
+                    "library": section.title,
+                    "key": item.key,
+                    "title": item.title,
+                    "contentType": kind,
+                    "year": vars(item).get("year"),
+                    "ignored": item.key in ignored,
+                    "url": (
+                        f"{self.weburl}/web/index.html#!/server/{self.plex.machineIdentifier}"
+                        f"/details?key={quote_plus(item.key)}"
+                    ),
+                    "versionCount": len(item.media),
+                    "media": [media_info(m) for m in versions],
+                }
+                if kind == "episode":
+                    row.update(
+                        seriesTitle=item.grandparentTitle,
+                        seasonEpisode=item.seasonEpisode,
+                    )
+                items.append(row)
+        if not samples:
+            self.add_details(items)
+        return items, more
 
-    @trace_time
-    def get_content(self, media_id):
-        return self.plex.fetchItem(media_id)
+    def add_details(self, items):
+        # Section listings omit tracks and file checks. Fetch in bounded batches.
+        for start in range(0, len(items), 50):
+            batch = items[start : start + 50]
+            ids = ",".join(validate_key(row["key"]).split("/")[-1] for row in batch)
+            xml = self.plex.query("/library/metadata/" + ids, params={"checkFiles": 1})
+            videos = {v.get("key"): v for v in xml.findall("Video")}
+            for row in batch:
+                video = videos.get(row["key"])
+                versions = (
+                    {}
+                    if video is None
+                    else {m.get("id"): m for m in video.findall("Media")}
+                )
+                row["changed"] = set(versions) != {str(m["id"]) for m in row["media"]}
+                for copy in row["media"]:
+                    media = versions.get(str(copy["id"]))
+                    if media is None or [
+                        (p.get("id"), p.get("file"), p.get("size"))
+                        for p in media.findall("Part")
+                    ] != [
+                        (str(p["id"]), p["file"], str(p["size"])) for p in copy["parts"]
+                    ]:
+                        row["changed"] = True
+                        copy["available"] = False
+                        continue
+                    copy.update(stream_details(media))
 
-    @trace_time
-    def delete_media(self, library_name, content_key, media_id):
-        content = self.get_content(content_key)
-        deleted_size = self.db.get_deleted_size(library_name)
-
-        for media in content.media:
-            if media.id == media_id:
-                for part in media.parts:
-                    deleted_size += part.size
-                media.delete()
-
-        self.db.set_deleted_size(library_name, deleted_size)
-
-    @trace_time
-    def video_to_dict(self, video: Video) -> dict:
-        # https://python-plexapi.readthedocs.io/en/latest/modules/video.html#plexapi.video.Video
-        ignored = self.db.get_ignored_item(video.key)
-        results = {
-            "ignored": ignored is not None,
-        }
-        attributes_to_fetch = {
-            # "addedAt": lambda: str(video.addedAt),
-            "key": lambda: video.key,
-            # "lastViewedAt": lambda: str(video.lastViewedAt),
-            "librarySectionID": lambda: video.librarySectionID,
-            # "summary": lambda: video.summary,
-            "thumbUrl": lambda: video.thumbUrl,
-            "title": lambda: video.title,
-            # "titleSort": lambda: video.titleSort,
-            "type": lambda: video.type,
-            # "updatedAt": lambda: str(video.updatedAt),
-            # "viewCount": lambda: str(video.viewCount),
-            "url": lambda: self.baseurl + '/web/index.html#!/server/' + self.plex.machineIdentifier + '/details?key=' + urllib.parse.quote_plus(video.key)
-        }
-        with ThreadPoolExecutor(max_workers=len(attributes_to_fetch)) as executor:
-            future_to_attr = {executor.submit(self.fetch_attribute, func): attr for attr, func in attributes_to_fetch.items()}
-            for future in as_completed(future_to_attr):
-                attr = future_to_attr[future]
-                results[attr] = future.result()
-        return results
-
-
-    @staticmethod
-    def fetch_attribute(func, *args, **kwargs):
-        try:
-            return func()
-        except Exception as e:
-            logger.error(f"Error fetching attribute: {e}")
-
-    @trace_time
-    def movie_to_dict(self, movie: Movie, library: str) -> dict:
-        # https://python-plexapi.readthedocs.io/en/latest/modules/video.html#plexapi.video.Movie
-        attributes_to_fetch = {
-            "duration": lambda: movie.duration,
-            "guid": lambda: movie.guid,
-            "originalTitle": lambda: movie.title,
-            # "originalTitle": lambda: movie.originalTitle,
-            # "originallyAvailableAt": lambda: str(movie.originallyAvailableAt),
-            # "rating": lambda: movie.rating,
-            # "ratingImage": lambda: movie.ratingImage,
-            # "studio": lambda: movie.studio,
-            # "tagline": lambda: movie.tagline,
-            # "userRating": lambda: movie.userRating,
-            "year": lambda: movie.year,
-            "media": lambda: [self.media_to_dict(media) for media in movie.media],
-        }
-        results = {
-            **self.video_to_dict(movie),
-            "contentType": 'movie',
-            "library": library,
-        }
-        with ThreadPoolExecutor(max_workers=len(attributes_to_fetch)) as executor:
-            future_to_attr = {executor.submit(self.fetch_attribute, func): attr for attr, func in attributes_to_fetch.items()}
-            for future in as_completed(future_to_attr):
-                attr = future_to_attr[future]
-                results[attr] = future.result()
-
-        return results
-
-    @trace_time
-    def episode_to_dict(self, episode: Episode, library: str) -> dict:
-        # https://python-plexapi.readthedocs.io/en/latest/modules/video.html#plexapi.video.Movie
-        results = {
-            **self.video_to_dict(episode),
-            "contentType": 'episode',
-            "library": library,
-        }
-        attributes_to_fetch = {
-            "duration": lambda: episode.duration,
-            "guid": lambda: episode.guid,
-            "originalTitle": lambda: episode.title,
-            # "originallyAvailableAt": lambda: str(episode.originallyAvailableAt),
-            # "rating": lambda: episode.rating,
-            "year": lambda: episode.year,
-            "seasonNumber": lambda: episode.seasonNumber,
-            "seasonEpisode": lambda: episode.seasonEpisode,
-            "seriesTitle": lambda: episode.grandparentTitle,
-            "media": lambda: [self.media_to_dict(media) for media in episode.media],
-        }
-        with ThreadPoolExecutor(max_workers=len(attributes_to_fetch)) as executor:
-            future_to_attr = {executor.submit(self.fetch_attribute, func): attr for attr, func in attributes_to_fetch.items()}
-            for future in as_completed(future_to_attr):
-                attr = future_to_attr[future]
-                results[attr] = future.result()
-
-        return results
-
-    @trace_time
-    def get_thumbnail_url(self, content_key):
-        item = self.get_content(content_key)
-        if item is not None:
-            return item.thumbUrl
-        else:
-            return ""
-
-    @classmethod
-    @trace_time
-    def media_to_dict(cls, media: Media) -> dict:
-        # https://python-plexapi.readthedocs.io/en/latest/modules/media.html#plexapi.media.Media
-        return {
-            "id": media.id,
-            # 'initpath': media.initpath,
-            # 'video': media.video,
-            "aspectRatio": media.aspectRatio,
-            "audioChannels": media.audioChannels,
-            "audioCodec": media.audioCodec,
-            "bitrate": media.bitrate,
-            "container": media.container,
-            "duration": media.duration,
-            "width": media.width,
-            "height": media.height,
-            "has64bitOffsets": media.has64bitOffsets,
-            "optimizedForStreaming": media.optimizedForStreaming,
-            "target": media.target,
-            "title": media.title,
-            "videoCodec": media.videoCodec,
-            "videoFrameRate": media.videoFrameRate,
-            "videoResolution": media.videoResolution,
-            "videoProfile": media.videoProfile,
-            "parts": [cls.media_part_to_dict(media_part) for media_part in media.parts],
-        }
-
-    @classmethod
-    @trace_time
-    def media_part_to_dict(cls, media_part: MediaPart) -> dict:
-        # https://python-plexapi.readthedocs.io/en/latest/modules/media.html#plexapi.media.MediaPart
-        results = {}
-        attributes_to_fetch = {
-            "id": lambda: media_part.id,
-            "container": lambda: media_part.container,
-            "duration": lambda: media_part.duration,
-            "file": lambda: media_part.file,
-            "indexes": lambda: media_part.indexes,
-            "key": lambda: media_part.key,
-            "size": lambda: media_part.size,
-            "exists": lambda: media_part.exists,
-            "accessible": lambda: media_part.accessible,
-            "streams": lambda: [
-                cls.media_part_stream_to_dict(media_part_stream)
-                for media_part_stream in media_part.videoStreams()
-            ],
-        }
-        with ThreadPoolExecutor(max_workers=len(attributes_to_fetch)) as executor:
-            future_to_attr = {executor.submit(cls.fetch_attribute, func): attr for attr, func in attributes_to_fetch.items()}
-            for future in as_completed(future_to_attr):
-                attr = future_to_attr[future]
-                results[attr] = future.result()
-        return results
-
-    @classmethod
-    @trace_time
-    def media_part_stream_to_dict(cls, media_part_stream: MediaPartStream) -> dict:
-        # https://python-plexapi.readthedocs.io/en/latest/modules/media.html#plexapi.media.MediaPartStream
-        results = {}
-        attributes_to_fetch = {
-            "id": lambda: media_part_stream.id,
-            "codec": lambda: media_part_stream.codec,
-            "codecID": lambda: media_part_stream.codecID,
-            "language": lambda: media_part_stream.language,
-            "languageCode": lambda: media_part_stream.languageCode,
-            "selected": lambda: media_part_stream.selected,
-            "type": lambda: media_part_stream.type,
-        }
-        with ThreadPoolExecutor(max_workers=len(attributes_to_fetch)) as executor:
-            future_to_attr = {executor.submit(cls.fetch_attribute, func): attr for attr, func in attributes_to_fetch.items()}
-            for future in as_completed(future_to_attr):
-                attr = future_to_attr[future]
-                results[attr] = future.result()
-        return results
+    def delete_media(self, library, key, media_id, parts):
+        if not can_delete():
+            raise Forbidden("Media deletion is disabled.")
+        validate_key(key)
+        if library not in libraries() or type(media_id) is not int or media_id <= 0:
+            raise BadRequest("Invalid library or media ID.")
+        # Serialize revalidation, Plex deletion and the local accounting update.
+        with state_lock:
+            if key in self.db.ignored():
+                raise Conflict("Unignore this item before deleting a copy.")
+            section = next(s for s in self.sections if s.title == library)
+            item = self.plex.fetchItem(key + "?checkFiles=1")
+            if (
+                item.key != key
+                or item.TYPE not in ("movie", "episode")
+                or str(item.librarySectionID) != str(section.key)
+            ):
+                raise Conflict("Plex item changed or belongs to a different library.")
+            targets = [m for m in item.media if m.id == media_id]
+            if (
+                len(targets) != 1
+                or not parts
+                or media_info(targets[0])["parts"] != parts
+            ):
+                raise Conflict(
+                    "Media changed since the scan. Refresh and review the files."
+                )
+            if not all(p.exists and p.accessible for p in targets[0].parts):
+                raise Conflict("Plex cannot access this copy. Rescan before removal.")
+            files = {p.file for p in targets[0].parts}
+            if not all(files) or any(
+                p.file in files for m in item.media if m.id != media_id for p in m.parts
+            ):
+                raise Conflict("Cannot remove an unknown or shared file.")
+            if not any(
+                m.id != media_id
+                and m.parts
+                and all(p.exists and p.accessible and p.file for p in m.parts)
+                for m in item.media
+            ):
+                raise Conflict(
+                    "Plex must confirm another accessible copy before deletion."
+                )
+            managers = ScanManagers()
+            if managers.config:
+                row = {
+                    "contentType": item.TYPE,
+                    "media": [media_info(m) for m in item.media],
+                }
+                managers.annotate(row)
+                if protected(row, next(m for m in row["media"] if m["id"] == media_id)):
+                    raise Conflict("Manager protection changed. Rescan before removal.")
+            size = sum(p.size or 0 for p in targets[0].parts)
+            targets[0].delete()
+            try:
+                self.db.record(library, size)
+            except OSError:
+                raise ServiceUnavailable(
+                    "Plex deleted the copy but the size log failed. Refresh now."
+                )

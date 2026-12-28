@@ -1,20 +1,29 @@
-IMG_NAME?=cleanarr
-HOST_PORT?=8080
-CONTAINER_PORT?=80
-CONFIG_MOUNT?=
+IMAGE ?= local/cleanarr:dev
+.PHONY: build test run scan
 
-.env:
-	@if [ ! -f .env ]; then cp .env.template .env; fi
+build:
+	docker build --tag $(IMAGE) .
 
-.PHONY: build
-build: .env
-	@docker build -t=$(IMG_NAME) .
+test:
+	docker build --target test --progress=plain .
 
-.PHONY: run
-run:
-	@opts=""; if [ "$(CONFIG_MOUNT)" != "" ]; then opts="$$opts -v $(CONFIG_MOUNT):/config"; fi; \
-	docker run --rm --env-file=.env -p $(HOST_PORT):$(CONTAINER_PORT) $$opts -ti $(IMG_NAME)
+run: build
+	docker compose up -d --no-build
 
-.PHONY: benchmark_backend
-benchmark_backend:
-	@cd backend && PYTHONPATH=$$(pwd) pytest -v benchmarks.py
+scan: build
+	trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL $(IMAGE)
+
+.PHONY: demo
+demo: build
+	@echo "Local demo: http://127.0.0.1:15055  |  cleanarr / demo  |  Ctrl-C to stop"
+	docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+	    --tmpfs /tmp --tmpfs /config:uid=10001,gid=10001 \
+	    --mount type=bind,src="$(CURDIR)/tests",dst=/fixtures,readonly \
+	    -p 127.0.0.1:15055:8080 $(IMAGE) \
+	    gunicorn --config=/app/container_gunicorn.py --pythonpath /fixtures --threads 6 demo:app
+
+.PHONY: scale
+scale: build
+	docker run --rm --network none --read-only --tmpfs /tmp \
+	    --mount type=bind,src="$(CURDIR)/tests",dst=/fixtures,readonly \
+	    -e PYTHONPATH=/app $(IMAGE) python /fixtures/scale.py

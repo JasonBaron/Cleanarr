@@ -1,27 +1,27 @@
-FROM node:12 as build-stage
+FROM node:24-alpine AS ui
+WORKDIR /ui
+COPY frontend/package*.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
 
-WORKDIR /frontend
+FROM python:3.14-alpine AS runtime
+ENV CONFIG_DIR=/config PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+COPY backend/requirements.txt .
+RUN apk upgrade --no-cache && pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt \
+    && pip check && pip uninstall -y pip \
+    && addgroup -g 10001 cleanarr && adduser -D -u 10001 -G cleanarr cleanarr \
+    && mkdir /config && chown cleanarr:cleanarr /config
+COPY backend/*.py ./
+USER 10001:10001
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+CMD ["gunicorn", "--config=/app/container_gunicorn.py", "--workers=1", "--threads=6", "--timeout=120", "main:app"]
 
-COPY ./frontend /frontend
+FROM runtime AS test
+COPY tests/ ./tests/
+RUN python -m unittest discover -s tests -v
 
-ENV REACT_APP_BACKEND_URL="/"
-
-RUN yarn install && yarn build
-
-
-FROM tiangolo/uwsgi-nginx-flask:python3.10
-
-ENV STATIC_INDEX 1
-ENV CONFIG_DIR "/config"
-
-COPY ./backend/requirements.txt/ /app
-RUN pip install -r /app/requirements.txt
-COPY ./backend /app
-
-COPY --from=build-stage /frontend/build /app/static
-COPY --from=build-stage /frontend/build/static/css /app/static/css
-COPY --from=build-stage /frontend/build/static/js /app/static/js
-RUN mkdir -p $CONFIG_DIR
-
-# copied from here: https://github.com/se1exin/Cleanarr/issues/135#issuecomment-2091709103
-RUN echo "buffer-size=32768" >> /app/uwsgi.ini
+FROM runtime AS app
+COPY --from=ui /ui/dist/ /app/static/

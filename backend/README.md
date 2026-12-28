@@ -1,6 +1,7 @@
-cli
----
+Run the read-only duplicate report using the configured Compose service.
 
 ```sh
-PLEX_BASE_URL=http://1.2.3.4:32400 PLEX_TOKEN='abMyPlexToken23' LIBRARY_NAMES='MyFilms;TVShows' ./cli.py
+docker compose exec cleanarr python cli.py
 ```
+
+Use the web UI for version selection and confirmation. See the [setup guide](../README.md).
